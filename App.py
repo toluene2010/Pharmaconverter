@@ -972,3 +972,414 @@ if st.session_state.results:
         st.session_state.file_loaded = False
         st.session_state.current_file_name = ""
         st.rerun()
+
+
+
+# =============================================================================
+# ADDITIONAL MODULE: TARGET-BASED RAW MATERIAL CALCULATOR
+# This module is additive. It does not replace the existing converter workflow.
+# =============================================================================
+
+def _infer_formula_target_count(formula, element_symbol):
+    """Infer the count of an element in a simple molecular formula; return 1 if uncertain."""
+    if not formula or not element_symbol:
+        return 1.0
+    # Element symbols are case-sensitive (e.g. Cu, not CU). This deliberately
+    # reads the elemental subscript only; it does not infer salt/base stoichiometry.
+    match = re.search(rf"(?<![a-z]){re.escape(str(element_symbol))}(\d*)", str(formula))
+    if not match:
+        return 1.0
+    try:
+        return float(match.group(1)) if match.group(1) else 1.0
+    except ValueError:
+        return 1.0
+
+
+def _target_calc_sources(mode, target_value):
+    """Return reference-backed ingredient choices for the selected nutrient."""
+    mw_ref = load_mw_reference()
+    if mode == "Elemental mineral":
+        if mw_ref.empty:
+            return []
+        return sorted(mw_ref.loc[
+            mw_ref["Target_Element"].astype(str).str.strip().str.upper() == str(target_value).upper(),
+            "Material_Name"
+        ].dropna().astype(str).unique().tolist())
+
+    if mode == "Salt/base equivalent":
+        rules = load_detection_rules()
+        if mw_ref.empty or rules.empty:
+            return []
+        keywords = rules.loc[
+            rules["Detected_Target"].astype(str).str.strip().str.lower() == str(target_value).strip().lower(),
+            "Keyword"
+        ].dropna().astype(str).tolist()
+        names = mw_ref["Material_Name"].dropna().astype(str).tolist()
+        hits = []
+        for name in names:
+            name_norm = normalize_spelling(name)
+            if any(normalize_spelling(k) in name_norm for k in keywords if str(k).strip()):
+                hits.append(name)
+        return sorted(set(hits))
+
+    if mode == "IU potency":
+        iu_ref = load_iu_reference()
+        if iu_ref.empty:
+            return []
+        return sorted(iu_ref["Material_Name"].dropna().astype(str).unique().tolist())
+
+    return []
+
+
+def _target_calc_quantity(target_amount, unit):
+    """Convert user-entered nutrient target to mg."""
+    factors = {"µg": 0.001, "mcg": 0.001, "mg": 1.0, "g": 1000.0, "IU": 1.0}
+    return float(target_amount) * factors[unit]
+
+
+def _calculate_raw_material_requirement(item):
+    """Reverse-calculate raw material quantity for a desired active target."""
+    target_amount = float(item["target_amount"])
+    unit = item["unit"]
+    assay = float(item["assay"])
+    overage = float(item["overage"])
+    batch_units = float(item.get("batch_units", 1.0))
+    if batch_units <= 0:
+        raise ValueError("Number of servings / units in batch must be greater than zero.")
+    if target_amount <= 0:
+        raise ValueError("Target amount must be greater than zero.")
+    if assay <= 0 or assay > 100:
+        raise ValueError("Assay must be greater than 0% and not more than 100%.")
+    if overage < 0:
+        raise ValueError("Overage cannot be negative.")
+
+    assay_fraction = assay / 100.0
+    overage_factor = 1.0 + overage / 100.0
+
+    if item["mode"] == "IU potency":
+        iu_per_mg, common_name = lookup_iu_from_reference(item["material"])
+        if not iu_per_mg or float(iu_per_mg) <= 0:
+            raise ValueError("No verified IU-per-mg factor found for this material.")
+        raw_mg = (target_amount / float(iu_per_mg)) / assay_fraction * overage_factor
+        return {
+            "Nutrient target": item["target"],
+            "Raw material": item["material"],
+            "Target amount": f"{target_amount:g} IU",
+            "Active fraction": f"{float(iu_per_mg):g} IU/mg",
+            "Assay": f"{assay:g}%",
+            "Overage": f"{overage:g}%",
+            "Required raw material per serving (mg)": raw_mg,
+            "Batch quantity (mg)": raw_mg * batch_units,
+            "Batch units": batch_units,
+            "Calculation basis": f"{iu_per_mg:g} IU/mg; {common_name or item['material']}"
+        }
+
+    if item["mode"] == "Custom active fraction":
+        fraction = float(item["active_fraction"]) / 100.0
+        if fraction <= 0 or fraction > 1:
+            raise ValueError("Active fraction must be greater than 0% and not more than 100%.")
+        target_mg = _target_calc_quantity(target_amount, unit)
+        raw_mg = target_mg / fraction / assay_fraction * overage_factor
+        return {
+            "Nutrient target": item["target"],
+            "Raw material": item["material"],
+            "Target amount": f"{target_amount:g} {unit}",
+            "Active fraction": f"{fraction * 100:.4g}%",
+            "Assay": f"{assay:g}%",
+            "Overage": f"{overage:g}%",
+            "Required raw material per serving (mg)": raw_mg,
+            "Batch quantity (mg)": raw_mg * batch_units,
+            "Batch units": batch_units,
+            "Calculation basis": "User-entered active fraction; verify against specification/CoA"
+        }
+
+    mw_ref = load_mw_reference()
+    match = mw_ref[mw_ref["Material_Name"].astype(str).str.strip().str.lower()
+                   == str(item["material"]).strip().lower()]
+    if match.empty:
+        raise ValueError("Selected ingredient is not present in mw_reference.csv.")
+    row = match.iloc[0]
+    mw_value = row.get("Molecular_Weight")
+    if pd.isna(mw_value) or str(mw_value).strip().lower() == "variable":
+        raise ValueError("Molecular weight is missing or variable; use Custom active fraction instead.")
+    ingredient_mw = float(mw_value)
+    stoich = float(item.get("stoich", 1.0))
+    if ingredient_mw <= 0 or stoich <= 0:
+        raise ValueError("Molecular weight and target units per molecule must be positive.")
+
+    if item["mode"] == "Elemental mineral":
+        atomic_weight, element_name = get_element_data(item["target"])
+        if atomic_weight is None:
+            raise ValueError(f"Cannot resolve atomic weight for {item['target']}.")
+        nutrient_fraction = (float(atomic_weight) * stoich) / ingredient_mw
+        nutrient_label = element_name
+    else:
+        base_mw = lookup_base_mw(item["target"])
+        if base_mw is None:
+            raise ValueError(f"No molecular weight reference found for target {item['target']}.")
+        nutrient_fraction = (float(base_mw) * stoich) / ingredient_mw
+        nutrient_label = item["target"]
+
+    if nutrient_fraction <= 0 or nutrient_fraction > 1:
+        raise ValueError(
+            "Calculated nutrient fraction is outside 0–100%. Check the selected chemical form, "
+            "molecular weight and target units per molecule."
+        )
+    target_mg = _target_calc_quantity(target_amount, unit)
+    raw_mg = target_mg / nutrient_fraction / assay_fraction * overage_factor
+    return {
+        "Nutrient target": nutrient_label,
+        "Raw material": item["material"],
+        "Target amount": f"{target_amount:g} {unit}",
+        "Active fraction": f"{nutrient_fraction * 100:.5g}%",
+        "Assay": f"{assay:g}%",
+        "Overage": f"{overage:g}%",
+        "Required raw material per serving (mg)": raw_mg,
+        "Batch quantity (mg)": raw_mg * batch_units,
+        "Batch units": batch_units,
+        "Calculation basis": (
+            f"{stoich:g} target unit(s) per molecule; ingredient MW={ingredient_mw:g}; "
+            f"nutrient fraction={nutrient_fraction:.8f}"
+        )
+    }
+
+
+if "target_calc_rows" not in st.session_state:
+    st.session_state.target_calc_rows = []
+if "target_calc_results" not in st.session_state:
+    st.session_state.target_calc_results = []
+
+st.markdown("---")
+st.markdown("## 🎯 Target-Based Formulation Calculator")
+st.caption(
+    "ADDITIONAL FUNCTION — enter the amount of nutrient or active you want in the finished "
+    "serving, select the raw material form, and calculate the quantity of raw material required. "
+    "Your existing conversion workflow remains unchanged."
+)
+
+with st.expander("How this calculator works", expanded=False):
+    st.markdown(
+        """
+        **Example:** You want 120 µg of elemental copper and select Copper Sulphate Pentahydrate.
+        The calculator uses the molecular weight and the number of copper atoms in each formula
+        unit to calculate the copper fraction, then corrects for assay and any specified overage.
+
+        **Core equation:**
+
+        `Raw material required = Target active amount ÷ active fraction ÷ assay fraction × overage factor`
+
+        The target units per molecule field is important for compounds containing more than one
+        target atom or nutrient unit per formula unit. Confirm this value against the chemical
+        formula and supplier specification. For botanical extracts, mixtures, probiotics and
+        other materials without a single defined molecular weight, use the Custom active fraction
+        option and enter a verified potency/standardisation value.
+        """
+    )
+
+calc_mode = st.selectbox(
+    "Calculation method",
+    ["Elemental mineral", "Salt/base equivalent", "IU potency", "Custom active fraction"],
+    key="target_calc_mode"
+)
+
+if calc_mode == "Elemental mineral":
+    element_names = {
+        "Fe": "Iron (Fe)", "Zn": "Zinc (Zn)", "Mg": "Magnesium (Mg)",
+        "Ca": "Calcium (Ca)", "Cu": "Copper (Cu)", "Mn": "Manganese (Mn)",
+        "Cr": "Chromium (Cr)", "Mo": "Molybdenum (Mo)", "Se": "Selenium (Se)",
+        "I": "Iodine (I)", "K": "Potassium (K)", "Na": "Sodium (Na)",
+        "B": "Boron (B)", "Si": "Silicon (Si)"
+    }
+    available_elements = sorted(
+        load_mw_reference()["Target_Element"].dropna().astype(str).unique().tolist()
+    ) if not load_mw_reference().empty else list(element_names)
+    element_choice = st.selectbox(
+        "Desired elemental nutrient",
+        available_elements,
+        format_func=lambda x: element_names.get(x, x),
+        key="target_calc_element"
+    )
+    selected_target = element_choice
+    source_options = _target_calc_sources(calc_mode, selected_target)
+
+elif calc_mode == "Salt/base equivalent":
+    base_options = load_base_mw_reference()["Base_Name"].dropna().astype(str).tolist() \
+        if not load_base_mw_reference().empty else []
+    if not base_options:
+        st.warning("No base-equivalent targets are available in base_mw_reference.csv.")
+        selected_target = None
+        source_options = []
+    else:
+        selected_target = st.selectbox("Desired nutrient/base equivalent", base_options, key="target_calc_base")
+        source_options = _target_calc_sources(calc_mode, selected_target)
+
+elif calc_mode == "IU potency":
+    iu_ref_for_ui = load_iu_reference()
+    iu_materials = iu_ref_for_ui["Material_Name"].dropna().astype(str).tolist() \
+        if not iu_ref_for_ui.empty else []
+    source_options = sorted(set(iu_materials))
+    selected_target = st.text_input("Target vitamin/activity name", value="Vitamin D3", key="target_calc_iu_target")
+
+else:
+    selected_target = st.text_input("Desired active/nutrient name", value="Curcuminoids", key="target_calc_custom_target")
+    source_options = []
+
+form_col1, form_col2 = st.columns(2)
+with form_col1:
+    if calc_mode == "Custom active fraction":
+        material_choice = st.text_input("Raw material name", value="Turmeric extract 95%", key="target_calc_custom_material")
+    elif source_options:
+        material_choice = st.selectbox("Select raw material / chemical form", source_options, key="target_calc_material")
+    else:
+        material_choice = ""
+        st.warning("No matching reference materials found. Check the reference CSV or use Custom active fraction.")
+with form_col2:
+    if calc_mode == "Custom active fraction":
+        active_fraction_input = st.number_input(
+            "Verified active constituent / potency (%)", min_value=0.0001, max_value=100.0,
+            value=95.0, step=0.1, key="target_calc_fraction"
+        )
+    else:
+        active_fraction_input = 100.0
+    if calc_mode in ["Elemental mineral", "Salt/base equivalent"]:
+        inferred_stoich = 1.0
+        if calc_mode == "Elemental mineral" and material_choice:
+            _mw_lookup = load_mw_reference()
+            _selected_mw_row = _mw_lookup[
+                _mw_lookup["Material_Name"].astype(str).str.strip().str.lower()
+                == str(material_choice).strip().lower()
+            ]
+            if not _selected_mw_row.empty:
+                inferred_stoich = _infer_formula_target_count(
+                    _selected_mw_row.iloc[0].get("Formula", ""), selected_target
+                )
+        stoich_input = st.number_input(
+            "Target units per molecule / formula unit", min_value=0.01, max_value=20.0,
+            value=float(inferred_stoich), step=1.0, key=f"target_calc_stoich_{material_choice}",
+            help="Auto-suggested from the molecular formula for elemental targets. Verify it; for example, Copper Citrate has 3 Cu atoms per formula unit."
+        )
+    else:
+        stoich_input = 1.0
+
+form_col3, form_col4, form_col5 = st.columns(3)
+with form_col3:
+    target_amount_input = st.number_input(
+        "Desired amount per serving", min_value=0.000001, value=120.0,
+        format="%.6f", key="target_calc_amount"
+    )
+with form_col4:
+    unit_options = ["µg", "mg", "g"] if calc_mode != "IU potency" else ["IU"]
+    target_unit_input = st.selectbox("Target unit", unit_options, key="target_calc_unit")
+with form_col5:
+    assay_input = st.number_input(
+        "Raw material assay / potency (%)", min_value=0.01, max_value=100.0,
+        value=100.0, step=0.1, key="target_calc_assay"
+    )
+
+overage_input = st.number_input(
+    "Formulation overage (%)", min_value=0.0, max_value=500.0,
+    value=0.0, step=0.1, key="target_calc_overage",
+    help="Applied to the desired active target before calculating the raw material requirement."
+)
+batch_units_input = st.number_input(
+    "Number of servings / units in batch", min_value=1, max_value=10000000,
+    value=1000, step=100, key="target_calc_batch_units",
+    help="Calculates both the raw material needed per serving and the total batch quantity."
+)
+
+add_disabled = not bool(selected_target) or not bool(material_choice)
+if st.button("➕ Add nutrient/raw material requirement", disabled=add_disabled, key="add_target_calc_row"):
+    st.session_state.target_calc_rows.append({
+        "mode": calc_mode,
+        "target": selected_target,
+        "material": material_choice,
+        "target_amount": float(target_amount_input),
+        "unit": target_unit_input,
+        "assay": float(assay_input),
+        "overage": float(overage_input),
+        "batch_units": float(batch_units_input),
+        "stoich": float(stoich_input),
+        "active_fraction": float(active_fraction_input)
+    })
+    st.session_state.target_calc_results = []
+    st.success(f"Added {selected_target} from {material_choice}.")
+    st.rerun()
+
+if st.session_state.target_calc_rows:
+    st.markdown("### Requirements added")
+    requirements_preview = pd.DataFrame([
+        {
+            "Target": r["target"],
+            "Raw material": r["material"],
+            "Desired amount": f'{r["target_amount"]:g} {r["unit"]}',
+            "Assay (%)": r["assay"],
+            "Overage (%)": r["overage"],
+            "Batch units": r.get("batch_units", 1),
+            "Method": r["mode"]
+        } for r in st.session_state.target_calc_rows
+    ])
+    st.dataframe(requirements_preview, use_container_width=True, hide_index=True)
+    action_col1, action_col2 = st.columns(2)
+    with action_col1:
+        if st.button("🧮 Calculate all raw material quantities", type="primary", use_container_width=True):
+            calculated = []
+            errors = []
+            for idx, requirement in enumerate(st.session_state.target_calc_rows, start=1):
+                try:
+                    result = _calculate_raw_material_requirement(requirement)
+                    result["Line"] = idx
+                    calculated.append(result)
+                except Exception as exc:
+                    errors.append(f"Line {idx} ({requirement['material']}): {exc}")
+            st.session_state.target_calc_results = calculated
+            if errors:
+                st.session_state.target_calc_errors = errors
+            else:
+                st.session_state.target_calc_errors = []
+            st.rerun()
+    with action_col2:
+        if st.button("Clear target calculator", use_container_width=True):
+            st.session_state.target_calc_rows = []
+            st.session_state.target_calc_results = []
+            st.session_state.target_calc_errors = []
+            st.rerun()
+
+if st.session_state.get("target_calc_errors"):
+    for calc_error in st.session_state.target_calc_errors:
+        st.error(calc_error)
+
+if st.session_state.target_calc_results:
+    st.markdown("### Calculated raw material quantities")
+    result_df = pd.DataFrame(st.session_state.target_calc_results)
+    result_df["Raw material per serving (mg)"] = result_df["Required raw material per serving (mg)"].map(lambda x: round(float(x), 6))
+    result_df["Raw material per serving (g)"] = result_df["Required raw material per serving (mg)"].map(lambda x: round(float(x) / 1000.0, 8))
+    result_df["Batch raw material (g)"] = result_df["Batch quantity (mg)"].map(lambda x: round(float(x) / 1000.0, 8))
+    st.dataframe(
+        result_df.drop(columns=["Required raw material per serving (mg)", "Batch quantity (mg)"]),
+        use_container_width=True,
+        hide_index=True
+    )
+    aggregate = result_df.groupby("Raw material", as_index=False)["Batch quantity (mg)"].sum()
+    aggregate["Total required (mg)"] = aggregate["Batch quantity (mg)"].map(lambda x: round(float(x), 6))
+    aggregate["Total required (g)"] = aggregate["Batch quantity (mg)"].map(lambda x: round(float(x) / 1000.0, 8))
+    st.markdown("### Total raw material requirement by ingredient")
+    st.dataframe(aggregate.drop(columns=["Batch quantity (mg)"]), use_container_width=True, hide_index=True)
+
+    export_buffer = io.BytesIO()
+    with pd.ExcelWriter(export_buffer, engine="openpyxl") as writer:
+        result_df.to_excel(writer, index=False, sheet_name="Target Calculation")
+        aggregate.to_excel(writer, index=False, sheet_name="Raw Material Summary")
+    st.download_button(
+        "📥 Download target calculation (Excel)",
+        data=export_buffer.getvalue(),
+        file_name="Target_Based_Formulation_Calculation.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+
+st.info(
+    "Technical control: calculated quantities are only as reliable as the selected chemical form, "
+    "stoichiometric coefficient, assay and reference data. Verify these against the approved "
+    "raw-material specification/CoA before manufacturing. This calculator does not infer "
+    "potency for variable botanical extracts, probiotic blends or proprietary premixes."
+)
+
