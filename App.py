@@ -1383,3 +1383,643 @@ st.info(
     "potency for variable botanical extracts, probiotic blends or proprietary premixes."
 )
 
+
+
+# ============================================================================
+# ADDITIONAL MODULE: COMMERCIAL RAW MATERIAL POTENCY & COMPOSITION MANAGER
+# ============================================================================
+# This module is additive. It preserves the existing converter and target-based
+# calculator, while storing supplier/commercial preparation specifications,
+# batch CoAs, and composition in a local SQLite database.
+
+import sqlite3
+import json
+import hashlib
+
+COMMERCIAL_DB = DATA_DIR / "commercial_raw_materials.sqlite3"
+COA_DIR = DATA_DIR / "coa_documents"
+COA_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _commercial_db_conn():
+    conn = sqlite3.connect(str(COMMERCIAL_DB), timeout=30)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _init_commercial_db():
+    with _commercial_db_conn() as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS commercial_materials (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                material_name TEXT NOT NULL,
+                supplier TEXT DEFAULT '',
+                supplier_code TEXT DEFAULT '',
+                category TEXT DEFAULT '',
+                active_constituent TEXT NOT NULL,
+                potency_basis TEXT NOT NULL,
+                declared_potency REAL NOT NULL,
+                potency_unit TEXT NOT NULL,
+                assay_percent REAL,
+                theoretical_active_fraction_percent REAL,
+                assay_basis TEXT DEFAULT 'as supplied',
+                moisture_percent REAL,
+                moisture_correction INTEGER DEFAULT 0,
+                composition_mode TEXT DEFAULT 'potency_only',
+                specification_reference TEXT DEFAULT '',
+                notes TEXT DEFAULT '',
+                status TEXT DEFAULT 'Pending verification',
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(material_name, supplier, supplier_code)
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS material_composition (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                material_id INTEGER NOT NULL,
+                component_name TEXT NOT NULL,
+                component_role TEXT DEFAULT 'Carrier / excipient',
+                amount_percent REAL NOT NULL,
+                notes TEXT DEFAULT '',
+                FOREIGN KEY(material_id) REFERENCES commercial_materials(id) ON DELETE CASCADE
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS coa_batches (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                material_id INTEGER NOT NULL,
+                batch_number TEXT NOT NULL,
+                potency_value REAL,
+                assay_percent REAL,
+                moisture_percent REAL,
+                test_date TEXT DEFAULT '',
+                expiry_date TEXT DEFAULT '',
+                coa_filename TEXT DEFAULT '',
+                coa_sha256 TEXT DEFAULT '',
+                extracted_text TEXT DEFAULT '',
+                verification_status TEXT DEFAULT 'Pending review',
+                reviewer TEXT DEFAULT '',
+                review_notes TEXT DEFAULT '',
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(material_id) REFERENCES commercial_materials(id) ON DELETE CASCADE,
+                UNIQUE(material_id, batch_number)
+            )
+        """)
+        conn.commit()
+
+
+def _commercial_materials_df():
+    _init_commercial_db()
+    with _commercial_db_conn() as conn:
+        return pd.read_sql_query("SELECT * FROM commercial_materials ORDER BY material_name, supplier", conn)
+
+
+def _commercial_composition_df(material_id):
+    with _commercial_db_conn() as conn:
+        return pd.read_sql_query(
+            "SELECT component_name, component_role, amount_percent, notes FROM material_composition WHERE material_id=? ORDER BY id",
+            conn, params=(int(material_id),)
+        )
+
+
+def _commercial_coa_df(material_id=None):
+    with _commercial_db_conn() as conn:
+        if material_id is None:
+            return pd.read_sql_query("""SELECT c.*, m.material_name, m.supplier FROM coa_batches c
+                JOIN commercial_materials m ON m.id=c.material_id ORDER BY c.created_at DESC""", conn)
+        return pd.read_sql_query("SELECT * FROM coa_batches WHERE material_id=? ORDER BY created_at DESC", conn, params=(int(material_id),))
+
+
+def _extract_coa_text(uploaded_file):
+    """Extract text where a supported parser is installed. Extraction is advisory only."""
+    name = uploaded_file.name
+    data = uploaded_file.getvalue()
+    suffix = Path(name).suffix.lower()
+    text_out = ""
+    try:
+        if suffix == ".pdf":
+            try:
+                from pypdf import PdfReader
+                reader = PdfReader(io.BytesIO(data))
+                text_out = "\n".join((page.extract_text() or "") for page in reader.pages)
+            except Exception as exc:
+                text_out = f"PDF text extraction unavailable: {exc}"
+        elif suffix == ".docx":
+            try:
+                from docx import Document
+                doc = Document(io.BytesIO(data))
+                text_out = "\n".join(p.text for p in doc.paragraphs)
+                for table in doc.tables:
+                    for row in table.rows:
+                        text_out += "\n" + " | ".join(cell.text for cell in row.cells)
+            except Exception as exc:
+                text_out = f"DOCX text extraction unavailable: {exc}"
+        elif suffix in [".xlsx", ".xls"]:
+            try:
+                df = pd.read_excel(io.BytesIO(data), header=None)
+                text_out = df.fillna("").astype(str).to_string(index=False, header=False)
+            except Exception as exc:
+                text_out = f"Spreadsheet extraction unavailable: {exc}"
+        elif suffix == ".csv":
+            text_out = data.decode("utf-8", errors="replace")
+        elif suffix in [".txt", ".text"]:
+            text_out = data.decode("utf-8", errors="replace")
+        else:
+            text_out = "File saved. Automatic text extraction is not supported for this file type."
+    except Exception as exc:
+        text_out = f"Extraction error: {exc}"
+    return data, text_out
+
+
+def _coa_suggestions(text):
+    """Conservative extraction suggestions; never treats extracted values as approved."""
+    patterns = {
+        "batch_number": [r"(?:batch|lot)\s*(?:no\.?|number|#)?\s*[:\-]?\s*([A-Z0-9][A-Z0-9/._-]{2,})"],
+        "assay_percent": [r"(?:assay|purity|content)\s*[:=\-]?\s*(\d+(?:\.\d+)?)\s*%"],
+        "moisture_percent": [r"(?:moisture|loss on drying|LOD)\s*[:=\-]?\s*(\d+(?:\.\d+)?)\s*%"],
+    }
+    found = {}
+    source = text or ""
+    for key, pats in patterns.items():
+        for pat in pats:
+            m = re.search(pat, source, flags=re.IGNORECASE)
+            if m:
+                found[key] = m.group(1)
+                break
+    return found
+
+
+def _save_commercial_material(record, composition_rows):
+    _init_commercial_db()
+    with _commercial_db_conn() as conn:
+        conn.execute("""
+            INSERT INTO commercial_materials
+            (material_name, supplier, supplier_code, category, active_constituent,
+             potency_basis, declared_potency, potency_unit, assay_percent,
+             theoretical_active_fraction_percent, assay_basis, moisture_percent,
+             moisture_correction, composition_mode, specification_reference, notes, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(material_name, supplier, supplier_code) DO UPDATE SET
+              category=excluded.category, active_constituent=excluded.active_constituent,
+              potency_basis=excluded.potency_basis, declared_potency=excluded.declared_potency,
+              potency_unit=excluded.potency_unit, assay_percent=excluded.assay_percent,
+              theoretical_active_fraction_percent=excluded.theoretical_active_fraction_percent,
+              assay_basis=excluded.assay_basis, moisture_percent=excluded.moisture_percent,
+              moisture_correction=excluded.moisture_correction,
+              composition_mode=excluded.composition_mode,
+              specification_reference=excluded.specification_reference, notes=excluded.notes,
+              status=excluded.status, updated_at=CURRENT_TIMESTAMP
+        """, (
+            record["material_name"], record["supplier"], record["supplier_code"], record["category"],
+            record["active_constituent"], record["potency_basis"], record["declared_potency"],
+            record["potency_unit"], record["assay_percent"], record["theoretical_active_fraction_percent"],
+            record["assay_basis"], record["moisture_percent"], record["moisture_correction"],
+            record["composition_mode"], record["specification_reference"], record["notes"], record["status"]
+        ))
+        row = conn.execute("""SELECT id FROM commercial_materials
+            WHERE material_name=? AND supplier=? AND supplier_code=?""",
+            (record["material_name"], record["supplier"], record["supplier_code"])).fetchone()
+        material_id = int(row["id"])
+        conn.execute("DELETE FROM material_composition WHERE material_id=?", (material_id,))
+        for comp in composition_rows:
+            if str(comp.get("component_name", "")).strip():
+                conn.execute("""INSERT INTO material_composition
+                    (material_id, component_name, component_role, amount_percent, notes)
+                    VALUES (?, ?, ?, ?, ?)""",
+                    (material_id, comp["component_name"], comp["component_role"],
+                     float(comp["amount_percent"]), comp.get("notes", "")))
+        conn.commit()
+    return material_id
+
+
+def _save_coa_record(material_id, batch_number, potency_value, assay_percent, moisture_percent,
+                     test_date, expiry_date, filename, file_hash, extracted_text,
+                     verification_status, reviewer, review_notes):
+    with _commercial_db_conn() as conn:
+        conn.execute("""
+            INSERT INTO coa_batches
+            (material_id, batch_number, potency_value, assay_percent, moisture_percent,
+             test_date, expiry_date, coa_filename, coa_sha256, extracted_text,
+             verification_status, reviewer, review_notes)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(material_id, batch_number) DO UPDATE SET
+              potency_value=excluded.potency_value, assay_percent=excluded.assay_percent,
+              moisture_percent=excluded.moisture_percent, test_date=excluded.test_date,
+              expiry_date=excluded.expiry_date, coa_filename=excluded.coa_filename,
+              coa_sha256=excluded.coa_sha256, extracted_text=excluded.extracted_text,
+              verification_status=excluded.verification_status, reviewer=excluded.reviewer,
+              review_notes=excluded.review_notes
+        """, (int(material_id), batch_number, potency_value, assay_percent, moisture_percent,
+              test_date, expiry_date, filename, file_hash, extracted_text,
+              verification_status, reviewer, review_notes))
+        conn.commit()
+
+
+def _calculate_commercial_material(target_amount, target_unit, potency_basis, potency_value,
+                                   assay_percent=None, theoretical_fraction_percent=None,
+                                   moisture_percent=None, assay_basis="as supplied",
+                                   moisture_correction=False, overage_percent=0.0):
+    """Return required supplied material in mg for mass, IU, CFU or activity targets.
+
+    Direct potency bases are treated as final potency per supplied material and do not
+    receive a second assay correction. Chemical-form assay mode multiplies the
+    theoretical nutrient fraction by the applicable assay exactly once.
+    """
+    q = float(target_amount)
+    p = float(potency_value)
+    over = float(overage_percent)
+    if q <= 0 or p <= 0:
+        raise ValueError("Target amount and declared potency must be greater than zero.")
+    if over < 0:
+        raise ValueError("Overage cannot be negative.")
+    target_with_overage = q * (1 + over / 100.0)
+
+    if potency_basis == "Chemical form fraction × assay":
+        if theoretical_fraction_percent is None or not (0 < float(theoretical_fraction_percent) <= 100):
+            raise ValueError("Enter a verified theoretical nutrient fraction between 0 and 100%.")
+        assay = 100.0 if assay_percent is None else float(assay_percent)
+        if not (0 < assay <= 100):
+            raise ValueError("Assay must be greater than 0% and not more than 100%.")
+        effective_fraction = (float(theoretical_fraction_percent) / 100.0) * (assay / 100.0)
+        if moisture_correction and assay_basis.lower() == "dry basis":
+            if moisture_percent is None or not (0 <= float(moisture_percent) < 100):
+                raise ValueError("A valid moisture result is required for dry-basis correction.")
+            effective_fraction *= (100.0 - float(moisture_percent)) / 100.0
+        if target_unit not in ["mg", "µg", "g"]:
+            raise ValueError("Chemical-form assay calculation requires a mass target (mg, µg or g).")
+        target_mg = target_with_overage * {"µg": 0.001, "mg": 1.0, "g": 1000.0}[target_unit]
+        raw_mg = target_mg / effective_fraction
+        active_per_g = effective_fraction * 1000.0
+        basis_text = (f"Theoretical nutrient fraction {theoretical_fraction_percent:g}% × assay {assay:g}%"
+                      + (f" × dry matter fraction {(100-float(moisture_percent))/100:.6g}" if moisture_correction and assay_basis.lower()=="dry basis" else ""))
+        return {"raw_material_mg": raw_mg, "raw_material_g": raw_mg/1000.0,
+                "effective_potency": active_per_g, "effective_unit": "mg active/g supplied material",
+                "basis": basis_text, "target_with_overage": target_with_overage}
+
+    # Direct commercial potency values: the declared value already represents active
+    # constituent per gram of supplied material; do not apply assay a second time.
+    if potency_basis == "Active constituent (%)":
+        fraction = p / 100.0
+        if moisture_correction and assay_basis.lower() == "dry basis":
+            if moisture_percent is None or not (0 <= float(moisture_percent) < 100):
+                raise ValueError("A valid moisture result is required for dry-basis correction.")
+            fraction *= (100.0 - float(moisture_percent)) / 100.0
+        if target_unit not in ["mg", "µg", "g"]:
+            raise ValueError("Percentage potency requires a mass target (mg, µg or g).")
+        target_mg = target_with_overage * {"µg": 0.001, "mg": 1.0, "g": 1000.0}[target_unit]
+        raw_mg = target_mg / fraction
+        return {"raw_material_mg": raw_mg, "raw_material_g": raw_mg/1000.0,
+                "effective_potency": fraction*100.0, "effective_unit": "% active as supplied",
+                "basis": "Declared active concentration; assay not applied again" + ("; dry-basis moisture corrected" if moisture_correction and assay_basis.lower()=="dry basis" else ""),
+                "target_with_overage": target_with_overage}
+
+    unit_map = {
+        "mg active/g": ("mg", 1.0),
+        "µg active/g": ("µg", 1.0),
+        "IU/g": ("IU", 1.0),
+        "CFU/g": ("CFU", 1.0),
+        "activity units/g": ("activity units", 1.0),
+    }
+    if potency_basis not in unit_map:
+        raise ValueError("Unsupported commercial potency basis.")
+    expected_unit, _ = unit_map[potency_basis]
+    if target_unit != expected_unit:
+        raise ValueError(f"This material is specified in {expected_unit}; select the same target unit.")
+    effective_potency = p
+    moisture_note = ""
+    if moisture_correction and assay_basis.lower() == "dry basis":
+        if moisture_percent is None or not (0 <= float(moisture_percent) < 100):
+            raise ValueError("A valid moisture result is required for dry-basis correction.")
+        effective_potency = p * (100.0 - float(moisture_percent)) / 100.0
+        moisture_note = "; dry-basis potency converted to as-supplied basis"
+    raw_g = target_with_overage / effective_potency
+    raw_mg = raw_g * 1000.0
+    return {"raw_material_mg": raw_mg, "raw_material_g": raw_g,
+            "effective_potency": effective_potency, "effective_unit": potency_basis,
+            "basis": "Declared potency per gram of supplied commercial material; no second assay correction" + moisture_note,
+            "target_with_overage": target_with_overage}
+
+
+_init_commercial_db()
+st.markdown("---")
+st.markdown("## 🧪 Commercial Raw Material Potency & Composition Manager")
+st.caption(
+    "ADDITIONAL MODULE — manage supplier-specific commercial preparations, declared potency, "
+    "full carrier composition, batch CoAs and target-based raw material calculations. "
+    "Your existing converter and target-based calculator remain available."
+)
+
+with st.expander("Important calculation rules", expanded=False):
+    st.markdown("""
+    - **Direct potency** (e.g. 100,000 IU/g, 50% active, 10 billion CFU/g) is treated as the final declared potency of the supplied commercial material. Do not apply the same assay again.
+    - **Chemical-form fraction × assay** is used where a stoichiometric nutrient fraction is known (e.g. elemental copper fraction in copper sulphate pentahydrate) and the CoA assay corrects that chemical form.
+    - Dry-basis results are only converted to as-supplied potency when a valid moisture result is entered and the user enables moisture correction.
+    - Carrier composition is recorded separately. It is not automatically assumed to be the unexplained balance unless the supplier specification says so.
+    - CoA extraction is a draft aid only. Extracted values must be reviewed and explicitly verified before use in calculations.
+    """)
+
+manager_tab, coa_tab, commercial_calc_tab, library_tab = st.tabs([
+    "➕ Add / update commercial material", "📄 CoA & batch records", "🎯 Calculate from commercial potency", "📚 Material library"
+])
+
+with manager_tab:
+    st.markdown("### Commercial raw material specification")
+    entry_mode = st.radio(
+        "Specification entry method", ["Declared potency only", "Full composition + potency"],
+        horizontal=True, key="crm_entry_mode"
+    )
+    with st.form("commercial_material_form", clear_on_submit=False):
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            crm_name = st.text_input("Commercial raw material name *", placeholder="Vitamin E 50% powder")
+            crm_supplier = st.text_input("Supplier / manufacturer", placeholder="Supplier name")
+            crm_code = st.text_input("Supplier material code")
+        with c2:
+            crm_category = st.selectbox("Category", ["Vitamin", "Mineral", "API", "Botanical extract", "Amino acid", "Oil / fatty acid", "Probiotic", "Enzyme", "Protein", "Premix", "Excipient", "Other"])
+            crm_active = st.text_input("Active constituent / nutrient *", placeholder="Vitamin E / alpha-tocopherol")
+            crm_basis = st.selectbox("Potency basis", ["Active constituent (%)", "mg active/g", "µg active/g", "IU/g", "CFU/g", "activity units/g", "Chemical form fraction × assay"])
+        with c3:
+            crm_potency = st.number_input("Declared potency value *", min_value=0.000001, value=50.0, format="%.8f")
+            crm_assay_label = "Assay (%) — applied in chemical-form mode; record only for direct potency"
+            crm_assay = st.number_input(crm_assay_label, min_value=0.0, max_value=100.0, value=100.0, format="%.4f")
+            crm_theoretical = st.number_input("Theoretical nutrient fraction (%) for chemical-form mode", min_value=0.0, max_value=100.0, value=25.45, format="%.6f")
+        c4, c5, c6 = st.columns(3)
+        with c4:
+            unit_by_basis = {
+                "Active constituent (%)": "%", "mg active/g": "mg active/g",
+                "µg active/g": "µg active/g", "IU/g": "IU/g", "CFU/g": "CFU/g",
+                "activity units/g": "activity units/g", "Chemical form fraction × assay": "%"
+            }
+            st.text_input("Declared potency unit (set by potency basis)", value=unit_by_basis[crm_basis], disabled=True)
+            crm_unit = unit_by_basis[crm_basis]
+            crm_assay_basis = st.selectbox("Assay / potency basis", ["as supplied", "dry basis"])
+        with c5:
+            crm_moisture = st.number_input("Moisture (%) if known", min_value=0.0, max_value=99.99, value=0.0, format="%.4f")
+            crm_moisture_correction = st.checkbox("Apply dry-basis moisture correction when calculating", value=False)
+        with c6:
+            crm_status = st.selectbox("Specification status", ["Pending verification", "Verified against approved specification", "Rejected / obsolete"])
+            crm_reference = st.text_input("Specification / technical data reference")
+        crm_notes = st.text_area("Notes / special handling / potency interpretation")
+        st.markdown("#### Composition (optional; required for full-composition entry)")
+        if entry_mode == "Full composition + potency":
+            st.caption("Enter each declared component separately. Percentages should reflect the supplier's stated composition on a consistent basis.")
+            default_comp = pd.DataFrame([
+                {"Component name": "Active constituent", "Role": "Active", "Amount (%)": 50.0, "Notes": ""},
+                {"Component name": "Maltodextrin", "Role": "Carrier / diluent", "Amount (%)": 50.0, "Notes": "Example only; replace with supplier specification"},
+            ])
+            comp_editor = st.data_editor(default_comp, num_rows="dynamic", use_container_width=True, key="crm_comp_editor")
+        else:
+            comp_editor = pd.DataFrame(columns=["Component name", "Role", "Amount (%)", "Notes"])
+            st.info("You can add the supplier's full component breakdown later by updating this material using Full composition + potency.")
+        save_material = st.form_submit_button("💾 Save commercial raw material", type="primary", use_container_width=True)
+    if save_material:
+        if not crm_name.strip() or not crm_active.strip():
+            st.error("Commercial raw material name and active constituent are required.")
+        elif crm_basis == "Chemical form fraction × assay" and crm_theoretical <= 0:
+            st.error("Enter the verified theoretical nutrient fraction for chemical-form mode.")
+        else:
+            composition_rows = []
+            if entry_mode == "Full composition + potency":
+                comp_df = comp_editor.copy()
+                comp_df.columns = [str(c).strip() for c in comp_df.columns]
+                amount_col = "Amount (%)" if "Amount (%)" in comp_df.columns else None
+                if amount_col:
+                    amounts = pd.to_numeric(comp_df[amount_col], errors="coerce").fillna(0)
+                    if (amounts < 0).any() or amounts.sum() > 100.0001:
+                        st.error("Composition percentages must be non-negative and must not total more than 100%.")
+                        st.stop()
+                    for _, rr in comp_df.iterrows():
+                        if str(rr.get("Component name", "")).strip():
+                            composition_rows.append({
+                                "component_name": str(rr.get("Component name", "")).strip(),
+                                "component_role": str(rr.get("Role", "Carrier / excipient")),
+                                "amount_percent": float(pd.to_numeric(rr.get("Amount (%)", 0), errors="coerce") or 0),
+                                "notes": str(rr.get("Notes", ""))
+                            })
+            unit_for_basis = crm_unit
+            if crm_basis == "Active constituent (%)":
+                unit_for_basis = "%"
+            elif crm_basis == "Chemical form fraction × assay":
+                unit_for_basis = "%"
+            else:
+                unit_for_basis = crm_basis
+            rec = {
+                "material_name": crm_name.strip(), "supplier": crm_supplier.strip(), "supplier_code": crm_code.strip(),
+                "category": crm_category, "active_constituent": crm_active.strip(),
+                "potency_basis": crm_basis, "declared_potency": float(crm_potency), "potency_unit": unit_for_basis,
+                "assay_percent": float(crm_assay) if crm_assay > 0 else None,
+                "theoretical_active_fraction_percent": float(crm_theoretical) if crm_basis == "Chemical form fraction × assay" else None,
+                "assay_basis": crm_assay_basis, "moisture_percent": float(crm_moisture) if crm_moisture > 0 else None,
+                "moisture_correction": int(bool(crm_moisture_correction)),
+                "composition_mode": "full_composition" if entry_mode.startswith("Full") else "potency_only",
+                "specification_reference": crm_reference.strip(), "notes": crm_notes.strip(), "status": crm_status
+            }
+            try:
+                mid = _save_commercial_material(rec, composition_rows)
+                st.success(f"Saved commercial raw material (record ID {mid}).")
+            except Exception as exc:
+                st.error(f"Could not save material: {exc}")
+
+with coa_tab:
+    st.markdown("### Add batch-specific Certificate of Analysis")
+    materials_df = _commercial_materials_df()
+    if materials_df.empty:
+        st.info("Add a commercial raw material specification first.")
+    else:
+        material_labels = {int(r.id): f"{r.material_name} | {r.supplier or 'Supplier not entered'}" for r in materials_df.itertuples()}
+        selected_mid = st.selectbox("Commercial raw material", list(material_labels), format_func=lambda x: material_labels[x], key="coa_material_select")
+        uploaded_coa = st.file_uploader("Upload CoA / specification document", type=["pdf", "docx", "xlsx", "xls", "csv", "txt"], key="coa_upload")
+        extracted = ""
+        saved_filename = ""
+        file_hash = ""
+        suggestions = {}
+        if uploaded_coa is not None:
+            file_bytes, extracted = _extract_coa_text(uploaded_coa)
+            file_hash = hashlib.sha256(file_bytes).hexdigest()
+            safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(uploaded_coa.name).name)
+            saved_filename = f"{file_hash[:12]}_{safe_name}"
+            (COA_DIR / saved_filename).write_bytes(file_bytes)
+            suggestions = _coa_suggestions(extracted)
+            st.success(f"Document received: {uploaded_coa.name}")
+            if suggestions:
+                st.warning("Draft values extracted. Review and correct every value before saving; extraction does not verify the CoA.")
+                st.json(suggestions)
+            with st.expander("View extracted text", expanded=False):
+                st.text_area("Extracted document text", extracted[:20000], height=180, disabled=True)
+        with st.form("coa_batch_form"):
+            b1, b2, b3 = st.columns(3)
+            with b1:
+                coa_batch = st.text_input("Supplier batch / lot number *", value=str(suggestions.get("batch_number", "")))
+                coa_potency = st.number_input("Batch potency override (optional)", min_value=0.0, value=0.0, format="%.8f", help="Use the same unit as the material's declared potency. Leave zero to use the material specification.")
+            with b2:
+                coa_assay = st.number_input("Batch assay (%) (optional)", min_value=0.0, max_value=100.0, value=float(suggestions.get("assay_percent", 0) or 0), format="%.5f")
+                coa_moisture = st.number_input("Batch moisture (%) (optional)", min_value=0.0, max_value=99.99, value=float(suggestions.get("moisture_percent", 0) or 0), format="%.5f")
+            with b3:
+                coa_test_date = st.text_input("Test / issue date (YYYY-MM-DD)")
+                coa_expiry = st.text_input("Expiry / retest date (YYYY-MM-DD)")
+            coa_status = st.selectbox("Review status", ["Pending review", "Verified", "Rejected"])
+            coa_reviewer = st.text_input("Reviewed by")
+            coa_notes = st.text_area("Review notes / deviations")
+            save_coa = st.form_submit_button("💾 Save CoA batch record", type="primary", use_container_width=True)
+        if save_coa:
+            if not coa_batch.strip():
+                st.error("Batch / lot number is required.")
+            else:
+                try:
+                    _save_coa_record(selected_mid, coa_batch.strip(), coa_potency if coa_potency > 0 else None,
+                                     coa_assay if coa_assay > 0 else None, coa_moisture if coa_moisture > 0 else None,
+                                     coa_test_date, coa_expiry, saved_filename, file_hash, extracted,
+                                     coa_status, coa_reviewer, coa_notes)
+                    st.success("CoA batch record saved. Only records marked Verified are eligible for batch-specific calculation overrides.")
+                except Exception as exc:
+                    st.error(f"Could not save CoA: {exc}")
+        coa_df = _commercial_coa_df(selected_mid)
+        if not coa_df.empty:
+            st.markdown("#### Existing CoA records")
+            st.dataframe(coa_df.drop(columns=["extracted_text"], errors="ignore"), use_container_width=True, hide_index=True)
+
+with commercial_calc_tab:
+    st.markdown("### Calculate a required quantity from the commercial specification")
+    materials_df = _commercial_materials_df()
+    if materials_df.empty:
+        st.info("Create a commercial raw material specification first.")
+    else:
+        calc_material_ids = materials_df["id"].astype(int).tolist()
+        calc_material_labels = {
+            int(r.id): f"{r.material_name} | {r.supplier or 'Supplier not specified'} | {r.active_constituent}"
+            for r in materials_df.itertuples()
+        }
+        calc_mid = st.selectbox("Select commercial raw material", calc_material_ids,
+                                format_func=lambda x: calc_material_labels[x], key="crm_calc_material")
+        selected_spec = materials_df[materials_df["id"].astype(int) == int(calc_mid)].iloc[0]
+        coa_for_calc = _commercial_coa_df(calc_mid)
+        verified_coa = coa_for_calc[coa_for_calc["verification_status"].astype(str).str.lower() == "verified"] if not coa_for_calc.empty else pd.DataFrame()
+        chosen_coa_id = None
+        chosen_coa = None
+        if not verified_coa.empty:
+            coa_options = [None] + verified_coa["id"].astype(int).tolist()
+            chosen_coa_id = st.selectbox("Apply verified supplier batch CoA (optional)", coa_options,
+                format_func=lambda x: "Use approved material specification" if x is None else str(verified_coa[verified_coa["id"]==x].iloc[0]["batch_number"]), key="crm_calc_coa")
+            if chosen_coa_id is not None:
+                chosen_coa = verified_coa[verified_coa["id"] == int(chosen_coa_id)].iloc[0]
+        else:
+            st.caption("No verified batch CoA is available. The nominal material specification will be used.")
+
+        if str(selected_spec["status"]).lower().startswith("rejected"):
+            st.error("This commercial material specification is marked rejected / obsolete and cannot be used for calculation.")
+            st.stop()
+        elif not str(selected_spec["status"]).lower().startswith("verified"):
+            st.warning("This material specification is still pending verification. You may create a draft calculation, but do not use it for manufacturing until QA/QC verifies the supplier specification and potency basis.")
+        potency_basis = str(selected_spec["potency_basis"])
+        potency_value = float(selected_spec["declared_potency"])
+        assay_value = selected_spec["assay_percent"]
+        moisture_value = selected_spec["moisture_percent"]
+        if chosen_coa is not None:
+            if pd.notna(chosen_coa["potency_value"]) and float(chosen_coa["potency_value"]) > 0:
+                potency_value = float(chosen_coa["potency_value"])
+            if pd.notna(chosen_coa["assay_percent"]) and float(chosen_coa["assay_percent"]) > 0:
+                assay_value = float(chosen_coa["assay_percent"])
+            if pd.notna(chosen_coa["moisture_percent"]) and float(chosen_coa["moisture_percent"]) >= 0:
+                moisture_value = float(chosen_coa["moisture_percent"])
+            st.success(f"Using verified batch CoA: {chosen_coa['batch_number']}")
+        st.write(f"**Active constituent:** {selected_spec['active_constituent']}  |  **Potency basis:** {potency_basis}")
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            if potency_basis == "Chemical form fraction × assay":
+                unit_choices = ["µg", "mg", "g"]
+                default_unit = "µg"
+            elif potency_basis == "Active constituent (%)":
+                unit_choices = ["µg", "mg", "g"]
+                default_unit = "mg"
+            elif potency_basis == "mg active/g":
+                unit_choices, default_unit = ["mg"], "mg"
+            elif potency_basis == "µg active/g":
+                unit_choices, default_unit = ["µg"], "µg"
+            elif potency_basis == "IU/g":
+                unit_choices, default_unit = ["IU"], "IU"
+            elif potency_basis == "CFU/g":
+                unit_choices, default_unit = ["CFU"], "CFU"
+            else:
+                unit_choices, default_unit = ["activity units"], "activity units"
+            target_amount = st.number_input("Required active constituent per serving", min_value=0.000001, value=120.0, format="%.8f", key="crm_calc_target")
+            target_unit = st.selectbox("Target unit", unit_choices, index=unit_choices.index(default_unit), key="crm_calc_unit")
+        with c2:
+            overage = st.number_input("Overage (%)", min_value=0.0, max_value=500.0, value=0.0, key="crm_calc_overage")
+            batch_units = st.number_input("Number of servings / units", min_value=1, max_value=10000000, value=1000, step=100, key="crm_calc_batch_units")
+        with c3:
+            st.metric("Declared potency", f"{potency_value:,.8g} {selected_spec['potency_unit']}")
+            st.metric("Nominal assay", f"{float(assay_value):g}%" if pd.notna(assay_value) else "Not specified")
+        if st.button("🧮 Calculate commercial raw material requirement", type="primary", key="crm_run_calc"):
+            try:
+                result = _calculate_commercial_material(
+                    target_amount, target_unit, potency_basis, potency_value,
+                    assay_percent=assay_value,
+                    theoretical_fraction_percent=selected_spec["theoretical_active_fraction_percent"],
+                    moisture_percent=moisture_value, assay_basis=str(selected_spec["assay_basis"]),
+                    moisture_correction=bool(selected_spec["moisture_correction"]), overage_percent=overage
+                )
+                st.markdown("#### Calculation result")
+                r1, r2, r3 = st.columns(3)
+                r1.metric("Raw material per serving", f"{result['raw_material_mg']:,.8g} mg")
+                r2.metric("Raw material per serving", f"{result['raw_material_g']:,.8g} g")
+                r3.metric("Total batch requirement", f"{result['raw_material_g']*batch_units:,.8g} g")
+                st.write(f"**Calculation basis:** {result['basis']}")
+                st.write(f"**Target including overage:** {result['target_with_overage']:,.8g} {target_unit}")
+                composition = _commercial_composition_df(calc_mid)
+                if not composition.empty:
+                    st.markdown("#### Declared composition contribution")
+                    composition["Contribution per serving (mg)"] = composition["amount_percent"].astype(float) * result["raw_material_mg"] / 100.0
+                    composition["Batch contribution (g)"] = composition["Contribution per serving (mg)"] * batch_units / 1000.0
+                    st.dataframe(composition, use_container_width=True, hide_index=True)
+                    total_pct = float(composition["amount_percent"].sum())
+                    if total_pct < 99.999:
+                        st.warning(f"The entered composition totals {total_pct:.4g}%. The remaining {100-total_pct:.4g}% is unaccounted for; it has not been assumed to be carrier.")
+                result_export = pd.DataFrame([{
+                    "Commercial raw material": selected_spec["material_name"], "Supplier": selected_spec["supplier"],
+                    "Active constituent": selected_spec["active_constituent"], "Target per serving": f"{target_amount} {target_unit}",
+                    "Overage (%)": overage, "Raw material per serving (mg)": result["raw_material_mg"],
+                    "Batch units": batch_units, "Total batch requirement (g)": result["raw_material_g"]*batch_units,
+                    "Potency basis": potency_basis, "Declared potency": potency_value,
+                    "Assay used (%)": assay_value, "CoA batch": chosen_coa["batch_number"] if chosen_coa is not None else "Nominal specification",
+                    "Calculation basis": result["basis"]
+                }])
+                buf = io.BytesIO()
+                with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+                    result_export.to_excel(writer, index=False, sheet_name="Calculation")
+                    if not composition.empty:
+                        composition.to_excel(writer, index=False, sheet_name="Composition")
+                st.download_button("📥 Download commercial material calculation (Excel)", data=buf.getvalue(),
+                                   file_name="Commercial_Raw_Material_Calculation.xlsx",
+                                   mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            except Exception as exc:
+                st.error(f"Calculation could not be completed: {exc}")
+
+with library_tab:
+    st.markdown("### Commercial raw material library")
+    library_df = _commercial_materials_df()
+    if library_df.empty:
+        st.info("No commercial material specifications have been saved yet.")
+    else:
+        display_cols = [c for c in ["id", "material_name", "supplier", "supplier_code", "category", "active_constituent", "potency_basis", "declared_potency", "potency_unit", "assay_percent", "assay_basis", "moisture_percent", "status"] if c in library_df.columns]
+        st.dataframe(library_df[display_cols], use_container_width=True, hide_index=True)
+        selected_library_id = st.selectbox("Inspect material record", library_df["id"].astype(int).tolist(),
+            format_func=lambda x: f"{library_df[library_df['id']==x].iloc[0]['material_name']} (ID {x})", key="crm_library_inspect")
+        comp = _commercial_composition_df(selected_library_id)
+        if not comp.empty:
+            st.markdown("#### Composition")
+            st.dataframe(comp, use_container_width=True, hide_index=True)
+        batches = _commercial_coa_df(selected_library_id)
+        if not batches.empty:
+            st.markdown("#### CoA history")
+            st.dataframe(batches.drop(columns=["extracted_text"], errors="ignore"), use_container_width=True, hide_index=True)
+        export_csv = library_df.to_csv(index=False).encode("utf-8")
+        st.download_button("Export commercial material master (CSV)", export_csv,
+                           "commercial_material_master.csv", "text/csv")
+
+st.info(
+    "GMP control: a supplier declaration or extracted CoA value is not automatically approved. "
+    "Only verified batch CoA records can override nominal potency. Confirm the supplier's potency "
+    "basis, assay basis, moisture basis, carrier composition and analytical method before release. "
+    "This module supports calculations; it does not replace QA/QC review or raw-material release."
+)

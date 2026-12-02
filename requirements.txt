@@ -3,3 +3,5 @@ pandas
 periodictable
 reportlab
 openpyxl
+pypdf
+python-docx
