@@ -466,10 +466,55 @@ def is_base_target(target):
     return lookup_base_mw(target) is not None
 
 def get_element_data(element_symbol):
+    """Resolve an element from either its chemical symbol or full name.
+
+    The formulation upload commonly supplies names such as ``Magnesium`` while
+    the molecular-weight reference stores symbols such as ``Mg``. Accept both
+    forms so valid mineral salts do not fail during elemental calculations.
+    Standard atomic weights are used as a reliable fallback if the optional
+    periodictable lookup is unavailable or cannot resolve the input.
+    """
+    atomic_weights = {
+        "H": (1.008, "Hydrogen"),
+        "C": (12.011, "Carbon"),
+        "N": (14.007, "Nitrogen"),
+        "O": (15.999, "Oxygen"),
+        "Na": (22.989769, "Sodium"),
+        "Mg": (24.305, "Magnesium"),
+        "P": (30.973762, "Phosphorus"),
+        "S": (32.06, "Sulfur"),
+        "Cl": (35.45, "Chlorine"),
+        "K": (39.0983, "Potassium"),
+        "Ca": (40.078, "Calcium"),
+        "Mn": (54.938044, "Manganese"),
+        "Fe": (55.845, "Iron"),
+        "Cu": (63.546, "Copper"),
+        "Zn": (65.38, "Zinc"),
+        "Se": (78.971, "Selenium"),
+        "Cr": (51.9961, "Chromium"),
+        "Mo": (95.95, "Molybdenum"),
+        "I": (126.90447, "Iodine"),
+    }
+    raw = str(element_symbol or "").strip()
+    if not raw:
+        return None, None
+
+    # Resolve full element names case-insensitively as well as symbols.
+    for symbol, (weight, name) in atomic_weights.items():
+        if raw.casefold() in {symbol.casefold(), name.casefold()}:
+            try:
+                element = getattr(periodictable, symbol)
+                if element.mass:
+                    return float(element.mass), element.name
+            except (AttributeError, TypeError, ValueError, NameError):
+                pass
+            return weight, name
+
+    # Retain support for other elements provided by periodictable.
     try:
-        el = getattr(periodictable, element_symbol)
-        return el.mass, el.name
-    except AttributeError:
+        element = getattr(periodictable, raw)
+        return float(element.mass), element.name
+    except (AttributeError, TypeError, ValueError, NameError):
         return None, None
 
 def parse_qty(value):
