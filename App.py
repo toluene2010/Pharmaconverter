@@ -1216,7 +1216,7 @@ def _calculate_raw_material_requirement(item):
             raw_mg = (target_iu / float(iu_per_mg)) / assay_fraction * overage_factor
         return {
             "Nutrient target": item["target"],
-            "Raw material": item["material"],
+            "Raw material": item.get("display_material", item["material"]),
             "Target amount": target_description,
             "Active fraction": f"{float(iu_per_mg):g} IU/mg",
             "Assay": "Included in entered IU potency" if entered_potency is not None and float(entered_potency) > 0 else f"{assay:g}%",
@@ -1236,7 +1236,7 @@ def _calculate_raw_material_requirement(item):
         raw_mg = target_mg / fraction / assay_fraction * overage_factor
         return {
             "Nutrient target": item["target"],
-            "Raw material": item["material"],
+            "Raw material": item.get("display_material", item["material"]),
             "Target amount": f"{target_amount:g} {unit}",
             "Active fraction": f"{fraction * 100:.4g}%",
             "Assay": f"{assay:g}%",
@@ -1284,7 +1284,7 @@ def _calculate_raw_material_requirement(item):
     raw_mg = target_mg / nutrient_fraction / assay_fraction * overage_factor
     return {
         "Nutrient target": nutrient_label,
-        "Raw material": item["material"],
+        "Raw material": item.get("display_material", item["material"]),
         "Target amount": f"{target_amount:g} {unit}",
         "Active fraction": f"{nutrient_fraction * 100:.5g}%",
         "Assay": f"{assay:g}%",
@@ -1304,6 +1304,112 @@ if "target_calc_rows" not in st.session_state:
     st.session_state.target_calc_rows = []
 if "target_calc_results" not in st.session_state:
     st.session_state.target_calc_results = []
+
+# Bulk product formula import: allows users to load a complete product formula
+# and edit all ingredient targets / potency parameters in one table.
+st.markdown("### 📥 Upload a complete product formula")
+st.caption("Instead of adding ingredients one at a time, download the Excel template, enter all ingredients for one product, upload it, review/edit the rows, then import the complete formula.")
+bulk_template_columns = [
+    "Product Name", "Dosage Form", "Number of Units", "Raw Material",
+    "Calculation Reference / Chemical Form", "Calculation Method", "Target Nutrient", "Target per Unit", "Target Unit",
+    "Assay (%)", "Overage (%)", "Active Fraction (%)", "IU Potency",
+    "IU Potency Unit", "Potency Source", "Target Units per Molecule"
+]
+bulk_template = pd.DataFrame([
+    ["Example Multivitamin", "Tablet", 100000, "ascorbic acid coated", "Ascorbic Acid", "Custom active fraction", "Vitamin C", 100, "mg", 100, 0, 100, "", "IU/g", "Batch COA", 1],
+    ["Example Multivitamin", "Tablet", 100000, "Magnesium Oxide Granular", "Magnesium Oxide", "Elemental mineral", "Mg", 100, "mg", 100, 0, "", "", "IU/g", "Reference database", 1],
+    ["Example Multivitamin", "Tablet", 100000, "Cholecalciferol", "Cholecalciferol", "IU potency", "Vitamin D3", 400, "IU", 100, 0, "", 40000, "IU/mg", "Batch COA", 1],
+], columns=bulk_template_columns)
+bulk_tpl_io = io.BytesIO()
+with pd.ExcelWriter(bulk_tpl_io, engine="openpyxl") as _writer:
+    bulk_template.to_excel(_writer, index=False, sheet_name="Product Formula")
+st.download_button(
+    "📥 Download product formula upload template",
+    data=bulk_tpl_io.getvalue(), file_name="PharmaNutri_Product_Formula_Template.xlsx",
+    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    key="download_product_formula_template"
+)
+bulk_formula_file = st.file_uploader(
+    "Upload product formula (Excel or CSV)", type=["xlsx", "csv"], key="product_formula_bulk_upload",
+    help="One row per ingredient. Use exact raw-material names from your uploaded inventory where possible."
+)
+if bulk_formula_file is not None:
+    try:
+        _bulk_df = pd.read_csv(bulk_formula_file) if bulk_formula_file.name.lower().endswith(".csv") else pd.read_excel(bulk_formula_file)
+        _bulk_df.columns = [str(c).strip() for c in _bulk_df.columns]
+        for _col, _default in {
+            "Product Name": "", "Dosage Form": "Tablet", "Number of Units": 1,
+            "Raw Material": "", "Calculation Reference / Chemical Form": "", "Calculation Method": "Custom active fraction",
+            "Target Nutrient": "", "Target per Unit": 0, "Target Unit": "mg",
+            "Assay (%)": 100, "Overage (%)": 0, "Active Fraction (%)": 100,
+            "IU Potency": None, "IU Potency Unit": "IU/mg",
+            "Potency Source": "Batch COA", "Target Units per Molecule": 1
+        }.items():
+            if _col not in _bulk_df.columns:
+                _bulk_df[_col] = _default
+        _bulk_df = _bulk_df[bulk_template_columns]
+        st.caption("Review and correct any values below before importing. You can edit the table directly.")
+        _edited_bulk_df = st.data_editor(_bulk_df, use_container_width=True, num_rows="dynamic", key="product_formula_bulk_editor")
+        if st.button("➕ Import all formula ingredients", type="primary", key="import_product_formula_bulk"):
+            _new_rows = []
+            _bulk_errors = []
+            _raw_inventory_names = set(load_raw_material_library()["Material_Name"].dropna().astype(str).str.strip())
+            _mw_names = set(load_mw_reference()["Material_Name"].dropna().astype(str).str.strip())
+            _base_names = set(load_base_mw_reference()["Base_Name"].dropna().astype(str).str.strip())
+            for _idx, _r in _edited_bulk_df.iterrows():
+                _inventory_material = str(_r.get("Raw Material", "")).strip()
+                _reference_material = str(_r.get("Calculation Reference / Chemical Form", "")).strip()
+                _material = _reference_material or _inventory_material
+                _target = str(_r.get("Target Nutrient", "")).strip()
+                _mode = str(_r.get("Calculation Method", "Custom active fraction")).strip()
+                if not _inventory_material or not _target:
+                    _bulk_errors.append(f"Row {_idx + 2}: Raw Material and Target Nutrient are required.")
+                    continue
+                if _inventory_material not in _raw_inventory_names:
+                    _bulk_errors.append(f"Row {_idx + 2}: '{_inventory_material}' is not an exact name in the uploaded raw-material inventory.")
+                    continue
+                if _mode in ["Elemental mineral", "Salt/base equivalent"] and _material not in _mw_names:
+                    _bulk_errors.append(f"Row {_idx + 2}: enter an exact Calculation Reference / Chemical Form from mw_reference.csv for '{_inventory_material}'.")
+                    continue
+                if _mode == "IU potency" and _material not in set(load_iu_reference()["Material_Name"].dropna().astype(str)):
+                    _bulk_errors.append(f"Row {_idx + 2}: enter an exact vitamin reference name from iu_reference.csv in Calculation Reference / Chemical Form.")
+                    continue
+                if _mode == "Custom active fraction":
+                    _material = _inventory_material
+                if _mode not in ["Elemental mineral", "Salt/base equivalent", "IU potency", "Custom active fraction"]:
+                    _bulk_errors.append(f"Row {_idx + 2}: unsupported Calculation Method '{_mode}'.")
+                    continue
+                try:
+                    _potency = _r.get("IU Potency")
+                    _potency = None if pd.isna(_potency) or str(_potency).strip() == "" else float(_potency)
+                    _new_rows.append({
+                        "mode": _mode, "target": _target, "material": _material,
+                        "display_material": _inventory_material,
+                        "product_name": str(_r.get("Product Name", "")).strip(),
+                        "target_amount": float(_r["Target per Unit"]), "unit": str(_r["Target Unit"]).strip(),
+                        "assay": float(_r["Assay (%)"]), "overage": float(_r["Overage (%)"]),
+                        "batch_units": float(_r["Number of Units"]),
+                        "dosage_unit": str(_r["Dosage Form"]).strip().lower() or "unit",
+                        "stoich": float(_r["Target Units per Molecule"]),
+                        "active_fraction": float(_r["Active Fraction (%)"]),
+                        "iu_potency": _potency,
+                        "iu_potency_unit": str(_r["IU Potency Unit"]).strip(),
+                        "iu_potency_source": str(_r["Potency Source"]).strip()
+                    })
+                except Exception as _exc:
+                    _bulk_errors.append(f"Row {_idx + 2}: invalid numeric value - {_exc}")
+            if _bulk_errors:
+                for _err in _bulk_errors:
+                    st.error(_err)
+            elif not _new_rows:
+                st.warning("No ingredient rows to import.")
+            else:
+                st.session_state.target_calc_rows.extend(_new_rows)
+                st.session_state.target_calc_results = []
+                st.success(f"Imported {len(_new_rows)} ingredient rows for {str(_edited_bulk_df.iloc[0].get('Product Name', 'your product'))}.")
+                st.rerun()
+    except Exception as _bulk_exc:
+        st.error(f"Could not read product formula file: {_bulk_exc}")
 
 st.markdown("---")
 st.markdown("## 🧪 Formulate a tablet, capsule or serving")
@@ -1549,7 +1655,7 @@ if st.session_state.target_calc_rows:
     requirements_preview = pd.DataFrame([
         {
             "Target": r["target"],
-            "Raw material": r["material"],
+            "Raw material": r.get("display_material", r["material"]),
             "Desired amount per unit": f'{r["target_amount"]:g} {r["unit"]}',
             "Assay (%)": r["assay"],
             "Overage (%)": r["overage"],
@@ -1567,6 +1673,7 @@ if st.session_state.target_calc_rows:
             for idx, requirement in enumerate(st.session_state.target_calc_rows, start=1):
                 try:
                     result = _calculate_raw_material_requirement(requirement)
+                    result["Product"] = requirement.get("product_name", "")
                     result["Line"] = idx
                     calculated.append(result)
                 except Exception as exc:

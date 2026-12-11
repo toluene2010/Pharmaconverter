@@ -21,7 +21,7 @@ class IUPotencyOverrideTests(unittest.TestCase):
         self.assertIn('float(entered_potency) / 1000.0 if entered_unit == "IU/g"', SRC)
 
     def test_coa_potency_not_assayed_twice(self):
-        self.assertIn('raw_mg = (target_amount / iu_per_mg) * overage_factor', SRC)
+        self.assertIn('raw_mg = (target_iu / iu_per_mg) * overage_factor', SRC)
         self.assertIn('Percentage assay is not applied again', SRC)
 
 if __name__ == "__main__":
