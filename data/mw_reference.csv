@@ -44,7 +44,7 @@ Copper Bisglycinate,211.67,C4H8CuN2O4,Cu,Mineral,,
 Manganese Sulphate Anhydrous,151.001,MnSO4,Mn,Mineral,Anhydrous,
 Manganese Sulphate Monohydrate,169.02,MnSO4.H2O,Mn,Mineral,YES,Commercial default
 Manganese Sulphate Tetrahydrate,223.06,MnSO4.4H2O,Mn,Mineral,,
-Manganese Sulphate Heptahydrate,277.11,MnSO4.7H2O,Mn,Mineral,YES,Commercial default
+Manganese Sulphate Heptahydrate,277.11,MnSO4.7H2O,Mn,Mineral,,Commercial default
 Manganese Gluconate,445.23,C12H22MnO14,Mn,Mineral,,
 Manganese Citrate,511.02,C12H10Mn3O14,Mn,Mineral,,
 Manganese Chloride Tetrahydrate,197.91,MnCl2.4H2O,Mn,Mineral,YES,Commercial default
@@ -59,13 +59,13 @@ Sodium Molybdate Dihydrate,241.95,Na2MoO4.2H2O,Mo,Mineral,,
 Sodium Molybdate Decahydrate,385.95,Na2MoO4.10H2O,Mo,Mineral,,
 Ammonium Molybdate Tetrahydrate,1235.86,(NH4)6Mo7O24.4H2O,Mo,Mineral,YES,Commercial default
 Sodium Selenate Anhydrous,188.94,Na2SeO4,Se,Mineral,Anhydrous,
-Sodium Selenate Decahydrate,369.11,Na2SeO4.10H2O,Se,Mineral,YES,Commercial default
+Sodium Selenate Decahydrate,369.11,Na2SeO4.10H2O,Se,Mineral,,Commercial default
 Sodium Selenite Anhydrous,172.94,Na2SeO3,Se,Mineral,YES,Commercial default
 Sodium Selenite Pentahydrate,263.03,Na2SeO3.5H2O,Se,Mineral,,
 Selenomethionine,196.11,C5H11NO2Se,Se,Mineral,,
 Selenocysteine,168.05,C3H7NO2Se,Se,Mineral,,
-Potassium Iodide,166,KI,I,Mineral,,
-Potassium Iodate,214,KIO3,I,Mineral,,
+Potassium Iodide,166.0,KI,I,Mineral,,
+Potassium Iodate,214.0,KIO3,I,Mineral,,
 Sodium Iodide,149.89,NaI,I,Mineral,,
 Calcium Carbonate,100.09,CaCO3,Ca,Mineral,,
 Calcium Citrate Tetrahydrate,570.5,Ca3(C6H5O7)2.4H2O,Ca,Mineral,YES,Commercial default
@@ -125,4 +125,4 @@ DL-alpha Tocopherol,430.71,C29H50O2,,Vitamin,,Vitamin E
 D-alpha Tocopherol,430.71,C29H50O2,,Vitamin,,Vitamin E
 Phytonadione,450.7,C31H46O2,,Vitamin,YES,Vitamin K1
 Menaquinone-4,444.65,C31H40O2,,Vitamin,,Vitamin K2 MK-4
-Menaquinone-7,649,C46H64O2,,Vitamin,,Vitamin K2 MK-7
+Menaquinone-7,649.0,C46H64O2,,Vitamin,,Vitamin K2 MK-7

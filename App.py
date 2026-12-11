@@ -820,7 +820,27 @@ if st.button("🚀 Convert All Materials", type="primary", use_container_width=T
 
                     # ELEMENTAL
                     if target in ["Fe","Zn","Mg","Ca","Cu","Mn","Cr","Mo","Se","I","K","Na","B","Si","V","Ni"]:
+                        # Direct-assay premixes are not pure salts: Conc (%) is the
+                        # declared elemental nutrient potency (e.g. 0.48% Mo), so
+                        # do not apply a molecular-weight conversion a second time.
+                        material_key = normalize_spelling(material)
+                        is_molybdenum_premix = (target == "Mo" and material_key in {
+                            "sodium molybdate premix", "sodium molybdate 0.5% mo",
+                            "sodium molybdate premix 0.5% mo",
+                            "sodium molybdate premix 0.5% molybdenum"
+                        })
                         atomic_w, el_name = get_element_data(target)
+                        if is_molybdenum_premix:
+                            converted_mg = qty * (conc / 100.0) * (1 + overage / 100.0)
+                            conv_str, conv_unit = format_converted_amount(converted_mg)
+                            nrv_pct = calculate_nrv(el_name, converted_mg)
+                            results.append({
+                                "Material": material, "Target": target, "Product Name": el_name,
+                                "Active Amount": active_str, "Converted Amount": conv_str,
+                                "Unit": f"{conv_unit} {el_name}", "NRV %": format_pct(nrv_pct),
+                                "Status": f"✅ Direct elemental assay: {conc:g}% Mo (premix/CoA basis); no molecular-weight conversion applied"
+                            })
+                            continue
                         if atomic_w is None:
                             results.append({"Material": material, "Target": target,
                                 "Product Name": f"Unknown ({target})",
@@ -884,7 +904,8 @@ if st.button("🚀 Convert All Materials", type="primary", use_container_width=T
                         else:
                             mw, _f, matched_name, _p, _fo = lookup_mw_from_reference(material, form_value)
                         if mw and base_mw:
-                            fraction = base_mw / mw
+                            stoich = 1.0  # Salt-to-base conversion uses one base unit unless explicitly specified.
+                            fraction = (base_mw * stoich) / mw
                             converted_mg = actual_active * fraction
                             conv_str, conv_unit = format_converted_amount(converted_mg)
                             nrv_pct = calculate_nrv(target, converted_mg)
@@ -1231,6 +1252,10 @@ st.caption(
 with st.expander("How this calculator works", expanded=False):
     st.markdown(
         """
+        **Direct-assay premix example:** For Sodium Molybdate Premix (0.5% Mo), select **Custom active fraction**, enter target name `Molybdenum`, material `Sodium Molybdate Premix (0.5% Mo)`, and active fraction `0.48`. Set assay to `100` because 0.48% is already the actual elemental Mo potency from the CoA. Do not enter 0.48% again as the assay. Pure sodium molybdate salts remain available under Elemental mineral and use their molecular formulas.
+
+        **Direct-assay premix:** For Sodium Molybdate Premix (0.5% Mo), use Custom active fraction, enter target `Molybdenum`, material `Sodium Molybdate Premix (0.5% Mo)`, and active fraction `0.48`. Set assay to 100%, because 0.48% is already the actual elemental Mo potency from the CoA. Pure sodium molybdate salts remain separately selectable under Elemental mineral and use their molecular formulas.
+
         **Example:** You want 120 µg of elemental copper and select Copper Sulphate Pentahydrate.
         The calculator uses the molecular weight and the number of copper atoms in each formula
         unit to calculate the copper fraction, then corrects for assay and any specified overage.
@@ -1321,9 +1346,12 @@ with form_col2:
                 == str(material_choice).strip().lower()
             ]
             if not _selected_mw_row.empty:
-                inferred_stoich = _infer_formula_target_count(
-                    _selected_mw_row.iloc[0].get("Formula", ""), selected_target
-                )
+                try:
+                    inferred_stoich = _infer_formula_target_count(
+                        _selected_mw_row.iloc[0].get("Formula", ""), selected_target
+                    )
+                except ValueError:
+                    inferred_stoich = 1.0
         stoich_input = st.number_input(
             "Target units per molecule / formula unit", min_value=0.01, max_value=20.0,
             value=float(inferred_stoich), step=1.0, key=f"target_calc_stoich_{material_choice}",
