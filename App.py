@@ -1144,6 +1144,23 @@ def _target_calc_quantity(target_amount, unit):
     return float(target_amount) * factors[unit]
 
 
+def _convert_vitamin_mass_target_to_iu(target_amount, target_unit, reference_iu_per_mg):
+    """Convert a vitamin mass target (µg or mg) to IU using an approved form-specific reference."""
+    amount = float(target_amount)
+    factor = float(reference_iu_per_mg) if reference_iu_per_mg is not None else 0.0
+    if amount <= 0:
+        raise ValueError("Target amount must be greater than zero.")
+    if factor <= 0:
+        raise ValueError("A verified, form-specific mass-to-IU conversion is required.")
+    if target_unit == "µg":
+        return (amount / 1000.0) * factor
+    if target_unit == "mg":
+        return amount * factor
+    if target_unit == "IU":
+        return amount
+    raise ValueError("Supported vitamin target units are IU, µg and mg.")
+
+
 def _calculate_raw_material_requirement(item):
     """Reverse-calculate raw material quantity for a desired active target."""
     target_amount = float(item["target_amount"])
@@ -1166,21 +1183,41 @@ def _calculate_raw_material_requirement(item):
     if item["mode"] == "IU potency":
         entered_potency = item.get("iu_potency")
         entered_unit = item.get("iu_potency_unit", "IU/mg")
+        reference_iu_per_mg, common_name = lookup_iu_from_reference(item["material"])
+        if unit == "IU":
+            target_iu = target_amount
+            target_description = f"{target_amount:g} IU"
+        elif unit in ("µg", "mg"):
+            if not reference_iu_per_mg or float(reference_iu_per_mg) <= 0:
+                raise ValueError(
+                    "A verified vitamin-specific mass-to-IU conversion is not available for this material. "
+                    "Use IU as the target unit or add an approved conversion reference."
+                )
+            target_iu = _convert_vitamin_mass_target_to_iu(
+                target_amount, unit, reference_iu_per_mg
+            )
+            target_description = (
+                f"{target_amount:g} {unit} active nutrient "
+                f"(converted using {float(reference_iu_per_mg):g} IU/mg reference = {target_iu:g} IU)"
+            )
+        else:
+            raise ValueError("For IU potency mode, select IU, µg or mg as the target unit.")
+
         if entered_potency is not None and float(entered_potency) > 0:
             iu_per_mg = float(entered_potency) / 1000.0 if entered_unit == "IU/g" else float(entered_potency)
             common_name = item.get("iu_potency_source", "user-entered supplier/CoA potency")
             potency_basis = f"{float(entered_potency):g} {entered_unit} (user-entered)"
-            raw_mg = (target_amount / iu_per_mg) * overage_factor
+            raw_mg = (target_iu / iu_per_mg) * overage_factor
         else:
-            iu_per_mg, common_name = lookup_iu_from_reference(item["material"])
+            iu_per_mg = reference_iu_per_mg
             if not iu_per_mg or float(iu_per_mg) <= 0:
                 raise ValueError("Enter a verified IU/g or IU/mg potency from the supplier specification or batch CoA.")
             potency_basis = f"{float(iu_per_mg):g} IU/mg (reference default)"
-            raw_mg = (target_amount / float(iu_per_mg)) / assay_fraction * overage_factor
+            raw_mg = (target_iu / float(iu_per_mg)) / assay_fraction * overage_factor
         return {
             "Nutrient target": item["target"],
             "Raw material": item["material"],
-            "Target amount": f"{target_amount:g} IU",
+            "Target amount": target_description,
             "Active fraction": f"{float(iu_per_mg):g} IU/mg",
             "Assay": "Included in entered IU potency" if entered_potency is not None and float(entered_potency) > 0 else f"{assay:g}%",
             "Overage": f"{overage:g}%",
@@ -1188,7 +1225,7 @@ def _calculate_raw_material_requirement(item):
             "Batch quantity (mg)": raw_mg * batch_units,
             "Batch units": batch_units,
             "Dosage unit": item.get("dosage_unit", "serving"),
-            "Calculation basis": f"{potency_basis}; {common_name or item['material']}"
+            "Calculation basis": f"{potency_basis}; target basis: {target_description}; {common_name or item['material']}"
         }
 
     if item["mode"] == "Custom active fraction":
@@ -1444,7 +1481,7 @@ with form_col3:
         format="%.6f", key="target_calc_amount"
     )
 with form_col4:
-    unit_options = ["µg", "mg", "g"] if calc_mode != "IU potency" else ["IU"]
+    unit_options = ["µg", "mg", "IU"] if calc_mode == "IU potency" else ["µg", "mg", "g"]
     target_unit_input = st.selectbox("Target unit", unit_options, key="target_calc_unit")
 with form_col5:
     if calc_mode != "IU potency":

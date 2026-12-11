@@ -20,3 +20,8 @@
 - For the sodium molybdate premix, use direct elemental Mo potency 0.48% from the batch CoA with the additional assay set to 100% if that 0.48% is already the final potency. Do not use the pure salt molecular-weight route for the premix.
 - Pure anhydrous sodium molybdate and its hydrates remain distinct chemical-form entries in the molecular-weight database.
 - Verify every calculation against approved specifications and batch CoA before manufacture.
+
+
+## Flexible vitamin target units (IU, µg, mg)
+
+In IU potency mode, the target unit selector supports IU, µg and mg. IU targets are used directly. µg and mg targets are converted to IU using the selected material's form-specific IU reference (IU/mg). The report records the conversion basis. If no verified reference is available for the selected vitamin form, the application stops and asks for an approved conversion rather than guessing. Supplier/CoA IU potency remains independently editable in IU/g or IU/mg and is not assay-corrected a second time.
