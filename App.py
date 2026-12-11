@@ -721,6 +721,28 @@ with col2:
 with col3:
     batch_date = st.date_input("Date", datetime.date.today())
 
+with st.expander("Product and document control details", expanded=True):
+    meta1, meta2, meta3 = st.columns(3)
+    with meta1:
+        company_name = st.text_input("Company / manufacturer", value="").strip()
+        product_name_report = st.text_input("Product name", value="").strip()
+    with meta2:
+        product_code = st.text_input("Product code", value="").strip()
+        dosage_form_report = st.selectbox("Dosage form", ["Tablet", "Capsule", "Sachet", "Powder", "Liquid", "Other"])
+    with meta3:
+        formula_revision = st.text_input("Formula revision", value="Rev. 00").strip()
+        prepared_by = st.text_input("Prepared by", value=operator).strip()
+    checked_by = st.text_input("Checked by", value="").strip()
+    approved_by = st.text_input("Approved by", value="").strip()
+    lot_col1, lot_col2, lot_col3 = st.columns(3)
+    with lot_col1:
+        supplier_name_report = st.text_input("Supplier (if applicable)", value="").strip()
+    with lot_col2:
+        supplier_lot_report = st.text_input("Supplier lot / CoA batch", value="").strip()
+    with lot_col3:
+        coa_number_report = st.text_input("CoA number / reference", value="").strip()
+    coa_date_report = st.text_input("CoA issue / test date", value="").strip()
+
 # ==========================================
 # BULK UPLOAD
 # ==========================================
@@ -1263,6 +1285,9 @@ def _calculate_raw_material_requirement(item):
             "Nutrient target": item["target"],
             "Raw material": item.get("display_material", item["material"]),
             "Target amount": target_description,
+            "Target amount numeric": target_amount,
+            "Target unit": unit,
+            "NRV %": None,
             "Active fraction": f"{float(iu_per_mg):g} IU/mg",
             "Assay": "Included in entered IU potency" if entered_potency is not None and float(entered_potency) > 0 else f"{assay:g}%",
             "Overage": f"{overage:g}%",
@@ -1277,20 +1302,35 @@ def _calculate_raw_material_requirement(item):
         fraction = float(item["active_fraction"]) / 100.0
         if fraction <= 0 or fraction > 1:
             raise ValueError("Active fraction must be greater than 0% and not more than 100%.")
+        potency_basis = item.get("potency_basis", "Label claim × relative assay")
+        # A COA reporting actual active content already gives final potency.
+        # Apply relative assay only when it is explicitly expressed against a label claim.
+        effective_fraction = fraction if potency_basis in (
+            "Actual active content (% w/w) — final potency",
+            "Direct elemental assay (%) — final potency"
+        ) else fraction * assay_fraction
         target_mg = _target_calc_quantity(target_amount, unit)
-        raw_mg = target_mg / fraction / assay_fraction * overage_factor
+        raw_mg = target_mg / effective_fraction * overage_factor
         return {
             "Nutrient target": item["target"],
             "Raw material": item.get("display_material", item["material"]),
             "Target amount": f"{target_amount:g} {unit}",
+            "Target amount numeric": target_amount,
+            "Target unit": unit,
+            "NRV %": calculate_nrv(item["target"], target_mg) if unit in ("µg", "mcg", "mg", "g") else None,
             "Active fraction": f"{fraction * 100:.4g}%",
-            "Assay": f"{assay:g}%",
+            "Assay": "Not reapplied (final potency)" if potency_basis in (
+                "Actual active content (% w/w) — final potency",
+                "Direct elemental assay (%) — final potency"
+            ) else f"{assay:g}%",
+            "Effective potency": f"{effective_fraction * 100:.6g}%",
+            "Potency basis": potency_basis,
             "Overage": f"{overage:g}%",
             "Required raw material per serving (mg)": raw_mg,
             "Batch quantity (mg)": raw_mg * batch_units,
             "Batch units": batch_units,
             "Dosage unit": item.get("dosage_unit", "serving"),
-            "Calculation basis": "User-entered active fraction; verify against specification/CoA"
+            "Calculation basis": f"{potency_basis}; effective active fraction={effective_fraction * 100:.6g}%; verify against specification/CoA"
         }
 
     mw_ref = load_mw_reference()
@@ -1331,6 +1371,9 @@ def _calculate_raw_material_requirement(item):
         "Nutrient target": nutrient_label,
         "Raw material": item.get("display_material", item["material"]),
         "Target amount": f"{target_amount:g} {unit}",
+        "Target amount numeric": target_amount,
+        "Target unit": unit,
+        "NRV %": calculate_nrv(nutrient_label, target_mg) if unit in ("µg", "mcg", "mg", "g") else None,
         "Active fraction": f"{nutrient_fraction * 100:.5g}%",
         "Assay": f"{assay:g}%",
         "Overage": f"{overage:g}%",
@@ -1367,12 +1410,12 @@ bulk_template_columns = [
     "Product Name", "Dosage Form", "Raw Material",
     "Calculation Reference / Chemical Form", "Calculation Method", "Target Nutrient", "Target per Unit", "Target Unit",
     "Assay (%)", "Overage (%)", "Active Fraction (%)", "IU Potency",
-    "IU Potency Unit", "Potency Source", "Target Units per Molecule"
+    "IU Potency Unit", "Potency Source", "Target Units per Molecule", "COA Potency Basis"
 ]
 bulk_template = pd.DataFrame([
-    ["Example Multivitamin", "Tablet", "ascorbic acid coated", "Ascorbic Acid", "Custom active fraction", "Vitamin C", 100, "mg", 100, 0, 100, "", "IU/g", "Batch COA", 1],
-    ["Example Multivitamin", "Tablet", "Magnesium Oxide Granular", "Magnesium Oxide", "Elemental mineral", "Mg", 100, "mg", 100, 0, "", "", "IU/g", "Reference database", 1],
-    ["Example Multivitamin", "Tablet", "Cholecalciferol", "Cholecalciferol", "IU potency", "Vitamin D3", 400, "IU", 100, 0, "", 40000, "IU/mg", "Batch COA", 1],
+    ["Example Multivitamin", "Tablet", "ascorbic acid coated", "Ascorbic Acid", "Custom active fraction", "Vitamin C", 100, "mg", 100, 0, 100, "", "IU/g", "Batch COA", 1, "Actual active content (% w/w) — final potency"],
+    ["Example Multivitamin", "Tablet", "Magnesium Oxide Granular", "Magnesium Oxide", "Elemental mineral", "Mg", 100, "mg", 100, 0, "", "", "IU/g", "Reference database", 1, "Chemical stoichiometry × assay"],
+    ["Example Multivitamin", "Tablet", "Cholecalciferol", "Cholecalciferol", "IU potency", "Vitamin D3", 400, "IU", 100, 0, "", 40000, "IU/mg", "Batch COA", 1, "Measured IU potency — final potency"],
 ], columns=bulk_template_columns)
 bulk_tpl_io = io.BytesIO()
 with pd.ExcelWriter(bulk_tpl_io, engine="openpyxl") as _writer:
@@ -1401,7 +1444,8 @@ if bulk_formula_file is not None:
             "Target Nutrient": "", "Target per Unit": 0, "Target Unit": "mg",
             "Assay (%)": 100, "Overage (%)": 0, "Active Fraction (%)": 100,
             "IU Potency": None, "IU Potency Unit": "IU/mg",
-            "Potency Source": "Batch COA", "Target Units per Molecule": 1
+            "Potency Source": "Batch COA", "Target Units per Molecule": 1,
+            "COA Potency Basis": "Label claim × relative assay"
         }.items():
             if _col not in _bulk_df.columns:
                 _bulk_df[_col] = _default
@@ -1419,7 +1463,7 @@ if bulk_formula_file is not None:
             # Fourth item is a safe inventory-specific default, only used when the
             # corresponding upload cell is blank. Supplier COA remains controlling.
             "Vitamin A Palmitate Powder": ("Vitamin A Palmitate", "IU potency", "Vitamin A", {"IU Potency": 282000, "IU Potency Unit": "IU/g", "Potency Source": "Inventory declaration; verify current COA"}),
-            "Beta-Carotene Powder": ("Beta Carotene", "IU potency", "Beta Carotene", {}),
+            "Beta-Carotene Powder": ("Beta-Carotene Powder", "Custom active fraction", "Beta-Carotene", {"Active Fraction (%)": 10}),
             # A 50% powder is a mass-fraction calculation, not the generic 1 IU/mg
             # pure-material reference. This assumes the 50% is active tocopheryl acetate.
             "Vitamine E Acetate powder": ("DL-alpha Tocopheryl Acetate", "Custom active fraction", "Vitamin E", {"Active Fraction (%)": 50}),
@@ -1504,6 +1548,7 @@ if bulk_formula_file is not None:
                         "dosage_unit": str(_r["Dosage Form"]).strip().lower() or "unit",
                         "stoich": float(_r["Target Units per Molecule"]),
                         "active_fraction": float(_r["Active Fraction (%)"]),
+                        "potency_basis": str(_r.get("COA Potency Basis", "Label claim × relative assay")),
                         "iu_potency": _potency,
                         "iu_potency_unit": str(_r["IU Potency Unit"]).strip(),
                         "iu_potency_source": str(_r["Potency Source"]).strip()
@@ -1706,8 +1751,23 @@ with form_col5:
             "Raw material assay / potency (%)", min_value=0.01, max_value=100.0,
             value=100.0, step=0.1, key="target_calc_assay"
         )
+        if calc_mode == "Custom active fraction":
+            potency_basis_input = st.selectbox(
+                "How should the COA potency be interpreted?",
+                [
+                    "Label claim × relative assay",
+                    "Actual active content (% w/w) — final potency",
+                    "Direct elemental assay (%) — final potency"
+                ],
+                help="Choose actual/final potency when the COA directly reports the measured active percentage (e.g. 0.48% elemental Mo). Choose label claim × relative assay only when the COA reports a percentage of the declared label strength."
+            )
+            if potency_basis_input != "Label claim × relative assay":
+                st.caption("The entered active fraction is treated as the final measured potency. The assay field is recorded but is not multiplied again.")
+        else:
+            potency_basis_input = "Chemical stoichiometry × assay"
     else:
         assay_input = 100.0
+        potency_basis_input = "Measured IU potency — final potency"
 
 if calc_mode == "IU potency":
     ref_iu, ref_common = lookup_iu_from_reference(material_choice) if material_choice else (None, None)
@@ -1749,6 +1809,7 @@ if st.button("➕ Add nutrient/raw material requirement", disabled=add_disabled,
         "dosage_unit": dosage_unit_label,
         "stoich": float(stoich_input),
         "active_fraction": float(active_fraction_input),
+        "potency_basis": potency_basis_input,
         "iu_potency": float(iu_potency_input) if calc_mode == "IU potency" and iu_potency_input is not None else None,
         "iu_potency_unit": iu_potency_unit_input if calc_mode == "IU potency" else "IU/mg",
         "iu_potency_source": potency_source_input if calc_mode == "IU potency" else "Reference database"
@@ -1854,6 +1915,83 @@ if st.session_state.target_calc_results:
             mime="text/csv",
             use_container_width=True
         )
+
+    # Controlled batch report metadata is included in both exports.
+    report_meta = {
+        "Company / manufacturer": company_name, "Product name": product_name_report,
+        "Product code": product_code, "Dosage form": dosage_form_report,
+        "Batch number": batch_no, "Formula revision": formula_revision,
+        "Production quantity": int(production_units_input), "Batch date": str(batch_date),
+        "Operator": operator, "Prepared by": prepared_by, "Checked by": checked_by,
+        "Approved by": approved_by, "Supplier": supplier_name_report,
+        "Supplier lot / CoA batch": supplier_lot_report, "CoA number / reference": coa_number_report,
+        "CoA issue / test date": coa_date_report
+    }
+    report_meta_df = pd.DataFrame([{"Field": k, "Value": v} for k, v in report_meta.items()])
+    report_excel = io.BytesIO()
+    with pd.ExcelWriter(report_excel, engine="openpyxl") as writer:
+        report_meta_df.to_excel(writer, index=False, sheet_name="Batch Record")
+        simple_results.to_excel(writer, index=False, sheet_name="Batch Weighing")
+        aggregate[["Raw material", "Total to weigh (g)", "Total to weigh (mg)"]].to_excel(
+            writer, index=False, sheet_name="Raw Material Summary"
+        )
+        result_df.to_excel(writer, index=False, sheet_name="Calculation Details")
+    st.download_button(
+        "📘 Download controlled formulation report (Excel)",
+        data=report_excel.getvalue(),
+        file_name=f"PharmaNutri_{batch_no or 'Batch'}_Formulation_Report.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        key="download_controlled_formulation_excel"
+    )
+
+    # Detailed printable PDF report
+    pdf_buffer = io.BytesIO()
+    pdf_doc = SimpleDocTemplate(pdf_buffer, pagesize=A4, rightMargin=28, leftMargin=28, topMargin=30, bottomMargin=30)
+    pdf_styles = getSampleStyleSheet()
+    pdf_story = [
+        Paragraph("PHARMANUTRI — FORMULATION & BATCH WEIGHING REPORT", pdf_styles["Title"]),
+        Paragraph(f"{company_name or 'Company not specified'} | {product_name_report or 'Product not specified'}", pdf_styles["Heading2"]),
+        Paragraph(f"Batch: {batch_no} | Product code: {product_code or 'N/A'} | Revision: {formula_revision or 'N/A'}", pdf_styles["Normal"]),
+        Paragraph(f"Dosage form: {dosage_form_report} | Quantity: {int(production_units_input):,} units | Date: {batch_date}", pdf_styles["Normal"]),
+        Spacer(1, 8),
+    ]
+    meta_table_data = [["Record field", "Value"]] + [[str(k), str(v or "N/A")] for k, v in report_meta.items()]
+    meta_table = Table(meta_table_data, colWidths=[150, 360], repeatRows=1)
+    meta_table.setStyle(TableStyle([
+        ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#1f4e78")),
+        ("TEXTCOLOR", (0,0), (-1,0), colors.white), ("GRID", (0,0), (-1,-1), .4, colors.grey),
+        ("VALIGN", (0,0), (-1,-1), "TOP"), ("FONTSIZE", (0,0), (-1,-1), 8),
+    ]))
+    pdf_story += [Paragraph("Batch and document traceability", pdf_styles["Heading2"]), meta_table, Spacer(1, 10)]
+    pdf_rows = [["Nutrient target", "Raw material", "Target / unit", "Total to weigh (g)", "Assay / potency", "NRV %"]]
+    for _, rr in result_df.iterrows():
+        pdf_rows.append([
+            str(rr.get("Nutrient target", "")), str(rr.get("Raw material", "")),
+            str(rr.get("Target amount", "")), f"{float(rr.get('Batch quantity (mg)', 0))/1000:.6g}",
+            str(rr.get("Assay", "")), "" if pd.isna(rr.get("NRV %")) else str(rr.get("NRV %"))
+        ])
+    result_table = Table(pdf_rows, colWidths=[75, 100, 75, 75, 75, 45], repeatRows=1)
+    result_table.setStyle(TableStyle([
+        ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#1f4e78")),
+        ("TEXTCOLOR", (0,0), (-1,0), colors.white), ("GRID", (0,0), (-1,-1), .35, colors.grey),
+        ("FONTSIZE", (0,0), (-1,-1), 7), ("VALIGN", (0,0), (-1,-1), "TOP"),
+    ]))
+    pdf_story += [Paragraph("Nutrient targets and batch weighing requirements", pdf_styles["Heading2"]), result_table, Spacer(1, 12)]
+    pdf_story += [Paragraph("Calculation methods and assumptions", pdf_styles["Heading2"])]
+    for _, rr in result_df.iterrows():
+        pdf_story.append(Paragraph(
+            f"{rr.get('Raw material','')}: {rr.get('Calculation basis','')}", pdf_styles["BodyText"]
+        ))
+    pdf_story += [Spacer(1, 18), Paragraph("Prepared by: ____________________    Checked by: ____________________    Approved by: ____________________", pdf_styles["Normal"])]
+    pdf_story += [Spacer(1, 16), Paragraph("QA / production review: Verify material identity, approved specification, current CoA, potency basis, assay and hydrate state before manufacture. This calculation report is not an independent batch release approval.", pdf_styles["Italic"])]
+    pdf_doc.build(pdf_story)
+    st.download_button(
+        "📄 Download printable formulation report (PDF)",
+        data=pdf_buffer.getvalue(),
+        file_name=f"PharmaNutri_{batch_no or 'Batch'}_Formulation_Report.pdf",
+        mime="application/pdf",
+        key="download_controlled_formulation_pdf"
+    )
 
 st.info(
     "Technical control: calculated quantities are only as reliable as the selected chemical form, "
