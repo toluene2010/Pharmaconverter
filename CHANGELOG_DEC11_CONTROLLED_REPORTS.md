@@ -19,3 +19,8 @@
 
 ## Important GMP limitation
 This remains a calculation-support tool, not validated GMP software or an electronic batch-record approval system. Approved formula revision control, immutable audit trail, electronic signatures, secure user roles, and verified CoA-to-batch binding still require a controlled database/workflow and QA validation. Supplier identity, lot-specific potency, chemical form/hydration state and COA basis must be verified before manufacturing.
+
+## Vitamin unit display clarification
+- Renamed the global control to make clear that the IU / α-TE selection is a Vitamin E reporting standard, not a universal vitamin unit setting.
+- Added an explanatory note that IU equivalents are form-specific and are not appropriate for every vitamin.
+- Added an `Equivalent activity (IU)` output for target-calculator rows using the IU-potency calculation pathway, alongside the raw-material weighing quantities. This is the nutrient target activity conversion, not an additional correction to the supplier potency.

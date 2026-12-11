@@ -691,12 +691,18 @@ if 'current_file_name' not in st.session_state:
 with st.sidebar:
     st.header("⚙️ Global Settings")
     vitamin_e_standard = st.radio(
-        "Vitamin E Standard",
+        "Vitamin E reporting standard",
         options=["IU (US/International)", "α-TE (EU/EFSA)"],
         index=0,
+        help="This setting applies to Vitamin E only. It does not convert every vitamin to IU.",
     )
     ve_mode = "α-TE" if vitamin_e_standard.startswith("α-TE") else "IU"
-    st.caption(f"Active mode: **{ve_mode}**")
+    st.caption(f"Vitamin E mode: **{ve_mode}**")
+    st.info(
+        "IU equivalents are form-specific. PharmaNutri can show IU for vitamins with a supported "
+        "reference (for example A and D, and selected Vitamin E forms). Vitamins such as C and B "
+        "are normally reported by mass, not IU. Beta-carotene IU is optional and must be clearly identified."
+    )
     st.markdown("---")
     st.header("📂 Reference Data")
     st.metric("MW reference rows", len(load_mw_reference()))
@@ -1287,6 +1293,8 @@ def _calculate_raw_material_requirement(item):
             "Target amount": target_description,
             "Target amount numeric": target_amount,
             "Target unit": unit,
+            "Equivalent activity (IU)": round(float(target_iu), 6),
+            "IU reference (IU/mg)": round(float(reference_iu_per_mg), 6) if reference_iu_per_mg else None,
             "NRV %": None,
             "Active fraction": f"{float(iu_per_mg):g} IU/mg",
             "Assay": "Included in entered IU potency" if entered_potency is not None and float(entered_potency) > 0 else f"{assay:g}%",
@@ -1309,12 +1317,55 @@ def _calculate_raw_material_requirement(item):
             "Actual active content (% w/w) — final potency",
             "Direct elemental assay (%) — final potency"
         ) else fraction * assay_fraction
-        target_mg = _target_calc_quantity(target_amount, unit)
+        vitamin_e_basis = item.get("vitamin_e_target_basis", "Mass of selected Vitamin E form")
+        target_mg = 0.0 if (is_vitamin_e(item["material"]) and vitamin_e_basis == "IU") else _target_calc_quantity(target_amount, unit)
+        vitamin_e_target_description = None
+        if is_vitamin_e(item["material"]):
+            iu_per_mg, _ = lookup_iu_from_reference(item["material"])
+            ate_per_mg, _ = lookup_ate_from_reference(item["material"])
+            if vitamin_e_basis == "IU":
+                if unit != "IU":
+                    raise ValueError("For a Vitamin E IU target, select IU as the target unit.")
+                if not iu_per_mg or float(iu_per_mg) <= 0:
+                    raise ValueError("No form-specific Vitamin E IU conversion is available for this material.")
+                target_mg = float(target_amount) / float(iu_per_mg)
+                vitamin_e_target_description = f"{target_amount:g} IU"
+            elif vitamin_e_basis == "mg α-TE":
+                if unit not in ("µg", "mcg", "mg", "g"):
+                    raise ValueError("For an α-TE target, select µg, mg or g.")
+                if not ate_per_mg or float(ate_per_mg) <= 0:
+                    raise ValueError("No form-specific Vitamin E α-TE conversion is available for this material.")
+                target_ate_mg = float(target_mg)
+                target_mg = target_ate_mg / float(ate_per_mg)
+                vitamin_e_target_description = f"{target_amount:g} {unit} α-TE"
+            else:
+                if unit not in ("µg", "mcg", "mg", "g"):
+                    raise ValueError("For a Vitamin E form-mass target, select µg, mg or g.")
+                vitamin_e_target_description = f"{target_amount:g} {unit} of selected Vitamin E form"
         raw_mg = target_mg / effective_fraction * overage_factor
+        # For Vitamin E, calculate BOTH recognized reporting equivalents from
+        # the active Vitamin E amount. The selected global standard controls
+        # the preferred display, but neither equivalent is discarded.
+        vitamin_e_equivalents = {}
+        if is_vitamin_e(item["material"]) and unit in ("µg", "mcg", "mg", "g"):
+            active_mg = target_mg
+            iu_per_mg, _ = lookup_iu_from_reference(item["material"])
+            ate_per_mg, _ = lookup_ate_from_reference(item["material"])
+            if iu_per_mg:
+                vitamin_e_equivalents["Vitamin E equivalent (IU)"] = round(active_mg * float(iu_per_mg), 6)
+            if ate_per_mg:
+                vitamin_e_equivalents["Vitamin E equivalent (mg α-TE)"] = round(active_mg * float(ate_per_mg), 6)
+            if vitamin_e_equivalents:
+                preferred = ("Vitamin E equivalent (mg α-TE)" if ve_mode == "α-TE"
+                             else "Vitamin E equivalent (IU)")
+                vitamin_e_equivalents["Selected Vitamin E equivalent"] = vitamin_e_equivalents.get(preferred, "See available equivalents")
+                vitamin_e_equivalents["Selected Vitamin E standard"] = ve_mode
         return {
+            **vitamin_e_equivalents,
             "Nutrient target": item["target"],
             "Raw material": item.get("display_material", item["material"]),
-            "Target amount": f"{target_amount:g} {unit}",
+            "Target amount": vitamin_e_target_description or f"{target_amount:g} {unit}",
+            "Vitamin E target basis": vitamin_e_basis if is_vitamin_e(item["material"]) else None,
             "Target amount numeric": target_amount,
             "Target unit": unit,
             "NRV %": calculate_nrv(item["target"], target_mg) if unit in ("µg", "mcg", "mg", "g") else None,
@@ -1737,13 +1788,28 @@ with dose_col2:
         dosage_unit_label = dosage_unit.lower()
 
 form_col3, form_col4, form_col5 = st.columns(3)
+vitamin_e_material_selected = bool(material_choice) and is_vitamin_e(material_choice)
+vitamin_e_target_basis_input = "Mass of selected Vitamin E form"
+if vitamin_e_material_selected:
+    st.markdown("#### Vitamin E target basis")
+    vitamin_e_target_basis_input = st.selectbox(
+        "Express your Vitamin E target as",
+        ["Mass of selected Vitamin E form", "mg α-TE", "IU"],
+        key="target_calc_vitamin_e_basis",
+        help="Choose the unit used by your product specification. PharmaNutri converts it to the selected chemical form using its form-specific reference. The selected global Vitamin E reporting standard remains a display preference."
+    )
 with form_col3:
     target_amount_input = st.number_input(
         f"Nutrient target in ONE {dosage_unit_label}", min_value=0.000001, value=120.0,
         format="%.6f", key="target_calc_amount"
     )
 with form_col4:
-    unit_options = ["µg", "mg", "IU"] if calc_mode == "IU potency" else ["µg", "mg", "g"]
+    if vitamin_e_material_selected and vitamin_e_target_basis_input == "IU":
+        unit_options = ["IU"]
+    elif calc_mode == "IU potency":
+        unit_options = ["µg", "mg", "IU"]
+    else:
+        unit_options = ["µg", "mg", "g"]
     target_unit_input = st.selectbox("Target unit", unit_options, key="target_calc_unit")
 with form_col5:
     if calc_mode != "IU potency":
@@ -1810,6 +1876,7 @@ if st.button("➕ Add nutrient/raw material requirement", disabled=add_disabled,
         "stoich": float(stoich_input),
         "active_fraction": float(active_fraction_input),
         "potency_basis": potency_basis_input,
+        "vitamin_e_target_basis": vitamin_e_target_basis_input if vitamin_e_material_selected else None,
         "iu_potency": float(iu_potency_input) if calc_mode == "IU potency" and iu_potency_input is not None else None,
         "iu_potency_unit": iu_potency_unit_input if calc_mode == "IU potency" else "IU/mg",
         "iu_potency_source": potency_source_input if calc_mode == "IU potency" else "Reference database"
@@ -1874,7 +1941,13 @@ if st.session_state.target_calc_results:
     result_df["Total required (mg)"] = result_df["Batch quantity (mg)"].map(lambda x: round(float(x), 4))
     result_df["Production quantity"] = int(production_units_input)
     result_df["Unit"] = result_df["Dosage unit"].astype(str)
-    simple_columns = ["Nutrient target", "Raw material", "Total required (g)", "Total required (mg)", "Production quantity", "Unit"]
+    simple_columns = ["Nutrient target", "Raw material"]
+    if "Equivalent activity (IU)" in result_df.columns:
+        simple_columns.append("Equivalent activity (IU)")
+    for equivalent_column in ["Vitamin E equivalent (IU)", "Vitamin E equivalent (mg α-TE)", "Selected Vitamin E standard", "Selected Vitamin E equivalent"]:
+        if equivalent_column in result_df.columns:
+            simple_columns.append(equivalent_column)
+    simple_columns += ["Total required (g)", "Total required (mg)", "Production quantity", "Unit"]
     simple_results = result_df[simple_columns].copy()
     st.dataframe(simple_results, use_container_width=True, hide_index=True)
     st.caption(f"These are TOTAL raw-material quantities for {int(production_units_input):,} {dosage_unit_label if 'dosage_unit_label' in locals() else 'units'}. Use the 'Total required' value when weighing the batch.")
@@ -1963,18 +2036,36 @@ if st.session_state.target_calc_results:
         ("VALIGN", (0,0), (-1,-1), "TOP"), ("FONTSIZE", (0,0), (-1,-1), 8),
     ]))
     pdf_story += [Paragraph("Batch and document traceability", pdf_styles["Heading2"]), meta_table, Spacer(1, 10)]
-    pdf_rows = [["Nutrient target", "Raw material", "Target / unit", "Total to weigh (g)", "Assay / potency", "NRV %"]]
+    # Use wrapped Paragraph cells: plain strings do not wrap in ReportLab tables and
+    # were therefore running across neighbouring columns in the generated PDF.
+    pdf_cell = ParagraphStyle("ReportTableCell", parent=pdf_styles["BodyText"], fontName="Helvetica",
+                              fontSize=6.8, leading=8.2, spaceAfter=0, wordWrap="CJK")
+    pdf_head = ParagraphStyle("ReportTableHead", parent=pdf_cell, fontName="Helvetica-Bold",
+                              textColor=colors.white, fontSize=7, leading=8.2)
+    pdf_headers = ["Nutrient", "Raw material", "Target / unit", "Declared potency / active fraction",
+                   "COA assay", "Total to weigh (g)", "NRV %"]
+    pdf_rows = [[Paragraph(x, pdf_head) for x in pdf_headers]]
     for _, rr in result_df.iterrows():
-        pdf_rows.append([
-            str(rr.get("Nutrient target", "")), str(rr.get("Raw material", "")),
-            str(rr.get("Target amount", "")), f"{float(rr.get('Batch quantity (mg)', 0))/1000:.6g}",
-            str(rr.get("Assay", "")), "" if pd.isna(rr.get("NRV %")) else str(rr.get("NRV %"))
-        ])
-    result_table = Table(pdf_rows, colWidths=[75, 100, 75, 75, 75, 45], repeatRows=1)
+        qty_mg = pd.to_numeric(rr.get("Batch quantity (mg)", 0), errors="coerce")
+        qty_g = 0.0 if pd.isna(qty_mg) else float(qty_mg) / 1000.0
+        nrv = rr.get("NRV %", "")
+        nrv_text = "" if pd.isna(nrv) else str(nrv)
+        values = [
+            rr.get("Nutrient target", ""), rr.get("Raw material", ""), rr.get("Target amount", ""),
+            rr.get("Active fraction", ""), rr.get("Assay", ""), f"{qty_g:.6g}", nrv_text
+        ]
+        pdf_rows.append([Paragraph(str(v if v is not None else ""), pdf_cell) for v in values])
+    # A4 portrait printable width = page width less the 56 pt side margins.
+    result_table = Table(pdf_rows, colWidths=[58, 105, 78, 82, 78, 78, 40], repeatRows=1,
+                         hAlign="LEFT")
     result_table.setStyle(TableStyle([
         ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#1f4e78")),
-        ("TEXTCOLOR", (0,0), (-1,0), colors.white), ("GRID", (0,0), (-1,-1), .35, colors.grey),
-        ("FONTSIZE", (0,0), (-1,-1), 7), ("VALIGN", (0,0), (-1,-1), "TOP"),
+        ("TEXTCOLOR", (0,0), (-1,0), colors.white),
+        ("GRID", (0,0), (-1,-1), .35, colors.grey),
+        ("VALIGN", (0,0), (-1,-1), "TOP"),
+        ("LEFTPADDING", (0,0), (-1,-1), 4), ("RIGHTPADDING", (0,0), (-1,-1), 4),
+        ("TOPPADDING", (0,0), (-1,-1), 5), ("BOTTOMPADDING", (0,0), (-1,-1), 5),
+        ("ROWBACKGROUNDS", (0,1), (-1,-1), [colors.white, colors.HexColor("#f4f7fa")]),
     ]))
     pdf_story += [Paragraph("Nutrient targets and batch weighing requirements", pdf_styles["Heading2"]), result_table, Spacer(1, 12)]
     pdf_story += [Paragraph("Calculation methods and assumptions", pdf_styles["Heading2"])]
