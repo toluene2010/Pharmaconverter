@@ -1,49 +1,44 @@
-Nutrient_Name,NRV_Value,NRV_Unit,Reference
-Vitamin A,800,µg,EU Annex XIII
-Vitamin D,5,µg,EU Annex XIII
-Vitamin D2,5,µg,EU Annex XIII
-Vitamin D3,5,µg,EU Annex XIII
-Vitamin E,12,mg,EU Annex XIII
-Vitamin K,75,µg,EU Annex XIII
-Vitamin K1,75,µg,EU Annex XIII
-Vitamin K2,75,µg,EU Annex XIII
-Vitamin C,80,mg,EU Annex XIII
-Thiamine,1.1,mg,EU Annex XIII
-Vitamin B1,1.1,mg,EU Annex XIII
-Riboflavin,1.4,mg,EU Annex XIII
-Vitamin B2,1.4,mg,EU Annex XIII
-Niacin,16,mg,EU Annex XIII
-Niacinamide,16,mg,EU Annex XIII
-Vitamin B3,16,mg,EU Annex XIII
-Vitamin B6,1.4,mg,EU Annex XIII
-Folic Acid,200,µg,EU Annex XIII
-Folate,200,µg,EU Annex XIII
-Vitamin B9,200,µg,EU Annex XIII
-Vitamin B12,2.5,µg,EU Annex XIII
-Biotin,50,µg,EU Annex XIII
-Vitamin B7,50,µg,EU Annex XIII
-Pantothenic Acid,6,mg,EU Annex XIII
-Vitamin B5,6,mg,EU Annex XIII
-Calcium,800,mg,EU Annex XIII
-Magnesium,375,mg,EU Annex XIII
-Iron,14,mg,EU Annex XIII
-Zinc,10,mg,EU Annex XIII
-Copper,1,mg,EU Annex XIII
-Manganese,2,mg,EU Annex XIII
-Selenium,55,µg,EU Annex XIII
-Chromium,40,µg,EU Annex XIII
-Molybdenum,50,µg,EU Annex XIII
-Iodine,150,µg,EU Annex XIII
-Potassium,2000,mg,EU Annex XIII
-Phosphorus,700,mg,EU Annex XIII
-Chloride,800,mg,EU Annex XIII
-Boron,1,mg,EU Annex XIII
-Silicon,10,mg,EU Annex XIII
-Fluoride,3.5,mg,EU Annex XIII
-Pyridoxine,1.4,mg,EU Annex XIII
-Ascorbic Acid,80,mg,EU Annex XIII
-Cyanocobalamin,2.5,µg,EU Annex XIII
-Phytonadione,75,µg,EU Annex XIII
-Beta Carotene,4.8,mg,EU Annex XIII
-Choline,82.5,mg,EU Annex XIII
-Vitamin E,12,mg,EU Annex XIII
+﻿Nutrient_Name,NRV_Value,NRV_Unit,Reference
+Vitamin A,800.0,µg RE,EU Regulation 1169/2011 Annex XIII
+Vitamin D,5.0,µg,EU Regulation 1169/2011 Annex XIII
+Vitamin E,12.0,mg α-TE,EU Regulation 1169/2011 Annex XIII
+Vitamin K,75.0,µg,EU Regulation 1169/2011 Annex XIII
+Vitamin C,80.0,mg,EU Regulation 1169/2011 Annex XIII
+Thiamine,1.1,mg,EU Regulation 1169/2011 Annex XIII
+Riboflavin,1.4,mg,EU Regulation 1169/2011 Annex XIII
+Niacin,16.0,mg NE,EU Regulation 1169/2011 Annex XIII
+Vitamin B6,1.4,mg,EU Regulation 1169/2011 Annex XIII
+Folate,200.0,µg,EU Regulation 1169/2011 Annex XIII
+Vitamin B12,2.5,µg,EU Regulation 1169/2011 Annex XIII
+Biotin,50.0,µg,EU Regulation 1169/2011 Annex XIII
+Pantothenic Acid,6.0,mg,EU Regulation 1169/2011 Annex XIII
+Potassium,2000.0,mg,EU Regulation 1169/2011 Annex XIII
+Chloride,800.0,mg,EU Regulation 1169/2011 Annex XIII
+Calcium,800.0,mg,EU Regulation 1169/2011 Annex XIII
+Phosphorus,700.0,mg,EU Regulation 1169/2011 Annex XIII
+Magnesium,375.0,mg,EU Regulation 1169/2011 Annex XIII
+Iron,14.0,mg,EU Regulation 1169/2011 Annex XIII
+Zinc,10.0,mg,EU Regulation 1169/2011 Annex XIII
+Copper,1.0,mg,EU Regulation 1169/2011 Annex XIII
+Manganese,2.0,mg,EU Regulation 1169/2011 Annex XIII
+Fluoride,3.5,mg,EU Regulation 1169/2011 Annex XIII
+Selenium,55.0,µg,EU Regulation 1169/2011 Annex XIII
+Chromium,40.0,µg,EU Regulation 1169/2011 Annex XIII
+Molybdenum,50.0,µg,EU Regulation 1169/2011 Annex XIII
+Iodine,150.0,µg,EU Regulation 1169/2011 Annex XIII
+Vitamin D2,5.0,µg,Alias of Vitamin D; EU Regulation 1169/2011 Annex XIII
+Vitamin D3,5.0,µg,Alias of Vitamin D; EU Regulation 1169/2011 Annex XIII
+Vitamin K1,75.0,µg,Alias of Vitamin K; EU Regulation 1169/2011 Annex XIII
+Vitamin K2,75.0,µg,Alias of Vitamin K; EU Regulation 1169/2011 Annex XIII
+Vitamin B1,1.1,mg,Alias of Thiamine; EU Regulation 1169/2011 Annex XIII
+Vitamin B2,1.4,mg,Alias of Riboflavin; EU Regulation 1169/2011 Annex XIII
+Vitamin B3,16.0,mg NE,Alias of Niacin; EU Regulation 1169/2011 Annex XIII
+Niacinamide,16.0,mg NE,Niacin equivalent; EU Regulation 1169/2011 Annex XIII
+Vitamin B9,200.0,µg,Alias of Folate; EU Regulation 1169/2011 Annex XIII
+Folic Acid,200.0,µg,Folate source; EU Regulation 1169/2011 Annex XIII
+Vitamin B7,50.0,µg,Alias of Biotin; EU Regulation 1169/2011 Annex XIII
+Vitamin B5,6.0,mg,Alias of Pantothenic Acid; EU Regulation 1169/2011 Annex XIII
+Pyridoxine,1.4,mg,Vitamin B6; EU Regulation 1169/2011 Annex XIII
+Ascorbic Acid,80.0,mg,Vitamin C; EU Regulation 1169/2011 Annex XIII
+Cyanocobalamin,2.5,µg,Vitamin B12; EU Regulation 1169/2011 Annex XIII
+Phytonadione,75.0,µg,Vitamin K; EU Regulation 1169/2011 Annex XIII

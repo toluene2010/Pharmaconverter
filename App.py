@@ -39,6 +39,76 @@ st.markdown("""
 st.markdown('<h1 class="main-header">💊 Supplement Converter</h1>', unsafe_allow_html=True)
 st.markdown('<p class="sub-header">Fully config-driven — all data lives in data/*.csv.</p>', unsafe_allow_html=True)
 
+def parse_chemical_formula(formula):
+    """Parse elemental counts from formulas, including nested groups and hydrates.
+
+    Supports e.g. Mg(OH)2, Al2(SO4)3, Cu3( C6H5O7 )2 and
+    hydrate segments such as CuSO4.5H2O or C6H6MgO7·9H2O.
+    Raises ValueError rather than guessing when syntax is unsupported.
+    """
+    if not isinstance(formula, str) or not formula.strip():
+        raise ValueError("Chemical formula is missing.")
+    formula = formula.strip().replace("·", ".").replace("⋅", ".").replace(" ", "")
+    # Strip a simple terminal ionic charge (SO4^2-, NH4+).
+    formula = re.sub(r"\^?\d*[+-]$", "", formula)
+    total = {}
+    segments = formula.split(".")
+    if any(not part for part in segments):
+        raise ValueError(f"Invalid hydrate notation: {formula}")
+
+    def parse_group(text, pos=0, closing=None):
+        counts = {}
+        while pos < len(text):
+            ch = text[pos]
+            if ch in ")]":
+                if closing != ch:
+                    raise ValueError(f"Unmatched bracket in formula: {formula}")
+                return counts, pos + 1
+            if ch in "([":
+                end = ")" if ch == "(" else "]"
+                inner, pos = parse_group(text, pos + 1, end)
+                m = re.match(r"\d+", text[pos:])
+                mult = int(m.group()) if m else 1
+                if m: pos += len(m.group())
+                for el, n in inner.items(): counts[el] = counts.get(el, 0) + n * mult
+                continue
+            m = re.match(r"([A-Z][a-z]?)(\d*)", text[pos:])
+            if not m:
+                raise ValueError(f"Unsupported formula syntax near '{text[pos:]}' in {formula}")
+            el = m.group(1)
+            try:
+                if getattr(periodictable, el, None) is None:
+                    raise ValueError(f"Unknown element symbol {el} in {formula}")
+            except Exception as exc:
+                if isinstance(exc, ValueError): raise
+            counts[el] = counts.get(el, 0) + (int(m.group(2)) if m.group(2) else 1)
+            pos += len(m.group())
+        if closing:
+            raise ValueError(f"Missing closing bracket in formula: {formula}")
+        return counts, pos
+
+    for segment in segments:
+        m = re.match(r"(\d+)(?=[A-Z(])", segment)
+        multiplier = int(m.group(1)) if m else 1
+        body = segment[len(m.group(1)):] if m else segment
+        parsed, end = parse_group(body)
+        if end != len(body):
+            raise ValueError(f"Could not fully parse formula: {formula}")
+        for el, n in parsed.items(): total[el] = total.get(el, 0) + n * multiplier
+    return total
+
+
+def _infer_formula_target_count(formula, element_symbol):
+    """Return exact target atom count; fail closed instead of assuming one."""
+    if not element_symbol:
+        raise ValueError("Target element is missing.")
+    counts = parse_chemical_formula(str(formula))
+    symbol = str(element_symbol).strip()
+    if symbol not in counts:
+        raise ValueError(f"Formula {formula} does not contain target element {symbol}.")
+    return float(counts[symbol])
+
+
 # ==========================================
 # SPELLING NORMALIZATION
 # ==========================================
@@ -465,7 +535,7 @@ def calculate_nrv(nutrient_name, value_mg):
         nrv_unit = str(row["NRV_Unit"]).strip()
     except (ValueError, TypeError):
         return None
-    value_in_nrv_unit = value_mg * 1000 if nrv_unit == "µg" else value_mg
+    value_in_nrv_unit = value_mg * 1000 if nrv_unit.strip().startswith("µg") else value_mg
     if nrv_value == 0:
         return None
     return round((value_in_nrv_unit / nrv_value) * 100, 2)
@@ -764,7 +834,23 @@ if st.button("🚀 Convert All Materials", type="primary", use_container_width=T
                         else:
                             mw, _f, matched_name, pref_used, forced = lookup_mw_from_reference(material, form_value)
                         if mw:
-                            fraction = atomic_w / mw
+                            # Apply the number of target atoms in the selected chemical formula.
+                            # If formula data is absent/invalid, do not silently assume one atom.
+                            ref_df = load_mw_reference()
+                            ref_match = ref_df[ref_df["Material_Name"].astype(str).str.strip().str.lower() == str(matched_name).strip().lower()] if not ref_df.empty else pd.DataFrame()
+                            stoich = 1.0
+                            if not ref_match.empty:
+                                formula_value = ref_match.iloc[0].get("Formula", "")
+                                if pd.notna(formula_value) and str(formula_value).strip():
+                                    try:
+                                        stoich = _infer_formula_target_count(str(formula_value), target)
+                                    except ValueError as formula_error:
+                                        results.append({"Material": material, "Target": target,
+                                            "Product Name": el_name, "Active Amount": active_str,
+                                            "Converted Amount": "N/A", "Unit": "-", "NRV %": "N/A",
+                                            "Status": f"❌ Formula validation failed: {formula_error}"})
+                                        continue
+                            fraction = (atomic_w * stoich) / mw
                             converted_mg = actual_active * fraction
                             conv_str, conv_unit = format_converted_amount(converted_mg)
                             nrv_pct = calculate_nrv(el_name, converted_mg)
@@ -777,7 +863,7 @@ if st.button("🚀 Convert All Materials", type="primary", use_container_width=T
                                 "Converted Amount": conv_str,
                                 "Unit": f"{conv_unit} {el_name}",
                                 "NRV %": format_pct(nrv_pct),
-                                "Status": f"✅ Matched '{matched_name}'{hint} · MW={mw:.2f} ({source}) · fraction={fraction:.4f}"
+                                "Status": f"✅ Matched '{matched_name}'{hint} · MW={mw:.2f} ({source}) · stoich={stoich:g} · fraction={fraction:.4f}"
                             })
                         else:
                             attempt = f"{material} {form_value}".strip() if form_value else material
@@ -809,7 +895,7 @@ if st.button("🚀 Convert All Materials", type="primary", use_container_width=T
                                 "Converted Amount": conv_str,
                                 "Unit": f"{conv_unit} {target}",
                                 "NRV %": format_pct(nrv_pct),
-                                "Status": f"✅ Matched '{matched_name}' · Salt MW={mw:.2f} · base MW={base_mw} · fraction={fraction:.4f}"
+                                "Status": f"✅ Matched '{matched_name}' · Salt MW={mw:.2f} · base MW={base_mw} · stoich={stoich:g} · fraction={fraction:.4f}"
                             })
                         else:
                             suggestions = find_similar_materials(material)
@@ -979,21 +1065,6 @@ if st.session_state.results:
 # ADDITIONAL MODULE: TARGET-BASED RAW MATERIAL CALCULATOR
 # This module is additive. It does not replace the existing converter workflow.
 # =============================================================================
-
-def _infer_formula_target_count(formula, element_symbol):
-    """Infer the count of an element in a simple molecular formula; return 1 if uncertain."""
-    if not formula or not element_symbol:
-        return 1.0
-    # Element symbols are case-sensitive (e.g. Cu, not CU). This deliberately
-    # reads the elemental subscript only; it does not infer salt/base stoichiometry.
-    match = re.search(rf"(?<![a-z]){re.escape(str(element_symbol))}(\d*)", str(formula))
-    if not match:
-        return 1.0
-    try:
-        return float(match.group(1)) if match.group(1) else 1.0
-    except ValueError:
-        return 1.0
-
 
 def _target_calc_sources(mode, target_value):
     """Return reference-backed ingredient choices for the selected nutrient."""
