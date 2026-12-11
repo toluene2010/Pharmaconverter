@@ -1343,27 +1343,48 @@ else:
     selected_target = st.text_input("Desired active/nutrient name", value="Curcuminoids", key="target_calc_custom_target")
     source_options = []
 
+raw_library = load_raw_material_library()
+raw_names = raw_library["Material_Name"].dropna().astype(str).tolist() if not raw_library.empty else []
+material_options = ["-- Choose an ingredient from your uploaded raw-material database --"] + raw_names + ["Enter a material not in the database"]
+chosen_library_material = st.selectbox(
+    "1. Choose raw material from your uploaded inventory",
+    material_options,
+    key="target_calc_library_material",
+    help="This list comes from data/raw_material_library.csv, imported from your uploaded inventory."
+)
+selected_library_row = None
+if chosen_library_material in raw_names:
+    selected_library_row = raw_library[raw_library["Material_Name"].astype(str) == chosen_library_material].iloc[0]
+    library_strength = str(selected_library_row.get("Declared_Strength", ""))
+    library_marker = str(selected_library_row.get("Declared_Active_or_Marker", ""))
+    library_marker_strength = str(selected_library_row.get("Marker_Strength", ""))
+    st.caption(f"Inventory declaration: {library_strength or 'Not stated'} | Active/marker: {library_marker or 'Not stated'} {library_marker_strength}".strip())
+    st.warning("Confirm the selected material identity, specification and batch CoA before using its declared strength.")
+
 form_col1, form_col2 = st.columns(2)
 with form_col1:
     if calc_mode == "Custom active fraction":
-        raw_library = load_raw_material_library()
-        raw_names = raw_library["Material_Name"].dropna().astype(str).tolist() if not raw_library.empty else []
-        material_options = ["-- Select from uploaded raw-material database --"] + raw_names + ["Enter a material not in the database"]
-        chosen_library_material = st.selectbox("Choose ingredient from your uploaded raw-material database", material_options, key="target_calc_library_material")
         if chosen_library_material == "Enter a material not in the database":
             material_choice = st.text_input("Enter raw material name", value="", key="target_calc_custom_material")
-        elif chosen_library_material == "-- Select from uploaded raw-material database --":
-            material_choice = ""
-        else:
+        elif selected_library_row is not None:
             material_choice = chosen_library_material
-            selected_library_row = raw_library[raw_library["Material_Name"].astype(str) == chosen_library_material].iloc[0]
-            library_strength = str(selected_library_row.get("Declared_Strength", ""))
-            library_marker = str(selected_library_row.get("Declared_Active_or_Marker", ""))
-            library_marker_strength = str(selected_library_row.get("Marker_Strength", ""))
-            st.caption(f"Inventory declaration: {library_strength or 'Not stated'} | Active/marker: {library_marker or 'Not stated'} {library_marker_strength}".strip())
-            st.warning("Inventory values are reference information only. Confirm potency and assay against the current approved specification and batch CoA.")
+        else:
+            material_choice = ""
     elif source_options:
-        material_choice = st.selectbox("Select raw material / chemical form", source_options, key="target_calc_material")
+        matched_inventory_option = None
+        if selected_library_row is not None:
+            # Match inventory names to the reference chemical-form database using normalized spelling.
+            inventory_key = normalize_spelling(chosen_library_material)
+            exact_hits = [x for x in source_options if normalize_spelling(x) == inventory_key]
+            if exact_hits:
+                matched_inventory_option = exact_hits[0]
+        if matched_inventory_option:
+            st.caption(f"Matched chemical reference: {matched_inventory_option}")
+            material_choice = matched_inventory_option
+        else:
+            if selected_library_row is not None:
+                st.info("This inventory ingredient has no exact chemical-form match for the selected calculation. Select its verified chemical form below, or use Custom active fraction for a premix/extract with a direct assay.")
+            material_choice = st.selectbox("2. Select matching chemical form / reference", source_options, key="target_calc_material")
     else:
         material_choice = ""
         st.warning("No matching reference materials found. Check the reference CSV or use Custom active fraction.")
