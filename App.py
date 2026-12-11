@@ -1525,7 +1525,7 @@ if bulk_formula_file is not None:
 
 st.markdown("---")
 st.markdown("## 🧪 Formulate a tablet, capsule or serving")
-st.caption("Enter your nutrient targets per tablet/capsule/serving. Set the production quantity once below; PharmaNutri calculates per-unit and total batch raw-material requirements automatically.")
+st.caption("Enter the nutrient amount needed in ONE tablet/capsule/serving. Enter the total number to manufacture once. PharmaNutri will show you the TOTAL raw material to weigh for the whole batch.")
 with st.expander("📚 View uploaded raw-material database", expanded=False):
     _raw_library_preview = load_raw_material_library()
     st.caption(f"{len(_raw_library_preview)} ingredients imported from your uploaded inventory. Strengths and markers are shown as supplied and require specification/CoA verification.")
@@ -1534,7 +1534,7 @@ with st.expander("📚 View uploaded raw-material database", expanded=False):
 with st.expander("How this calculator works", expanded=False):
     st.markdown(
         """
-        **Your workflow:** First enter the target amount per tablet/capsule/serving. Enter the production quantity once in the single quantity box above. That number applies to every ingredient; the result shows raw material required per unit and total for the batch.
+        **Your workflow:** Enter the nutrient target for ONE tablet/capsule/serving. Enter the production quantity once. The main result shows only the TOTAL raw material to weigh for the entire batch. Per-unit intermediate calculations are available only in the optional technical breakdown.
 
 **Ingredient library:** The ingredient dropdown is populated from your uploaded raw-material inventory. A declared strength is shown as a guide only; confirm the exact potency and assay from the supplier specification and batch CoA before calculation.
 
@@ -1694,7 +1694,7 @@ with dose_col2:
 form_col3, form_col4, form_col5 = st.columns(3)
 with form_col3:
     target_amount_input = st.number_input(
-        f"Desired nutrient / active per {dosage_unit_label}", min_value=0.000001, value=120.0,
+        f"Nutrient target in ONE {dosage_unit_label}", min_value=0.000001, value=120.0,
         format="%.6f", key="target_calc_amount"
     )
 with form_col4:
@@ -1758,12 +1758,12 @@ if st.button("➕ Add nutrient/raw material requirement", disabled=add_disabled,
     st.rerun()
 
 if st.session_state.target_calc_rows:
-    st.markdown("### Requirements added")
+    st.markdown("### Your formula — nutrient target for ONE unit")
     requirements_preview = pd.DataFrame([
         {
             "Target": r["target"],
             "Raw material": r.get("display_material", r["material"]),
-            "Desired amount per unit": f'{r["target_amount"]:g} {r["unit"]}',
+            "Target in one unit": f'{r["target_amount"]:g} {r["unit"]}',
             "Assay (%)": r["assay"],
             "Overage (%)": r["overage"],
             "Dosage unit": r.get("dosage_unit", "serving"),
@@ -1807,42 +1807,50 @@ if st.session_state.get("target_calc_errors"):
         st.error(calc_error)
 
 if st.session_state.target_calc_results:
-    st.markdown("### Calculated raw material quantities")
+    st.markdown("### Batch quantities — THIS IS WHAT YOU WEIGH")
     result_df = pd.DataFrame(st.session_state.target_calc_results)
-    result_df["Raw material per unit (mg)"] = result_df["Required raw material per serving (mg)"].map(lambda x: round(float(x), 6))
-    result_df["Raw material per unit (g)"] = result_df["Required raw material per serving (mg)"].map(lambda x: round(float(x) / 1000.0, 8))
-    result_df["Batch raw material (g)"] = result_df["Batch quantity (mg)"].map(lambda x: round(float(x) / 1000.0, 8))
-    st.dataframe(
-        result_df.drop(columns=["Required raw material per serving (mg)", "Batch quantity (mg)"]),
-        use_container_width=True,
-        hide_index=True
-    )
+    result_df["Total required (g)"] = result_df["Batch quantity (mg)"].map(lambda x: round(float(x) / 1000.0, 6))
+    result_df["Total required (mg)"] = result_df["Batch quantity (mg)"].map(lambda x: round(float(x), 4))
+    result_df["Production quantity"] = int(production_units_input)
+    result_df["Unit"] = result_df["Dosage unit"].astype(str)
+    simple_columns = ["Nutrient target", "Raw material", "Total required (g)", "Total required (mg)", "Production quantity", "Unit"]
+    simple_results = result_df[simple_columns].copy()
+    st.dataframe(simple_results, use_container_width=True, hide_index=True)
+    st.caption(f"These are TOTAL raw-material quantities for {int(production_units_input):,} {dosage_unit_label if 'dosage_unit_label' in locals() else 'units'}. Use the 'Total required' value when weighing the batch.")
+
     aggregate = result_df.groupby("Raw material", as_index=False)["Batch quantity (mg)"].sum()
-    aggregate["Total required (mg)"] = aggregate["Batch quantity (mg)"].map(lambda x: round(float(x), 6))
-    aggregate["Total required (g)"] = aggregate["Batch quantity (mg)"].map(lambda x: round(float(x) / 1000.0, 8))
-    st.markdown("### Total raw material requirement by ingredient")
-    st.dataframe(aggregate.drop(columns=["Batch quantity (mg)"]), use_container_width=True, hide_index=True)
+    aggregate["Total to weigh (g)"] = aggregate["Batch quantity (mg)"].map(lambda x: round(float(x) / 1000.0, 6))
+    aggregate["Total to weigh (mg)"] = aggregate["Batch quantity (mg)"].map(lambda x: round(float(x), 4))
+    st.markdown("### Weighing sheet — total quantity for the batch")
+    st.dataframe(aggregate[["Raw material", "Total to weigh (g)", "Total to weigh (mg)"]], use_container_width=True, hide_index=True)
+
+    with st.expander("Technical calculation details (optional)", expanded=False):
+        st.caption("The per-tablet raw-material quantity is an intermediate calculation only. You do not need to use it when weighing the batch.")
+        detail_df = result_df.copy()
+        detail_df["Raw material per tablet (mg)"] = detail_df["Required raw material per serving (mg)"].map(lambda x: round(float(x), 6))
+        detail_df["Raw material per tablet (g)"] = detail_df["Required raw material per serving (mg)"].map(lambda x: round(float(x) / 1000.0, 8))
+        st.dataframe(detail_df, use_container_width=True, hide_index=True)
 
     export_buffer = io.BytesIO()
     with pd.ExcelWriter(export_buffer, engine="openpyxl") as writer:
-        result_df.to_excel(writer, index=False, sheet_name="Target Calculation")
-        aggregate.to_excel(writer, index=False, sheet_name="Raw Material Summary")
+        simple_results.to_excel(writer, index=False, sheet_name="Batch Weighing Sheet")
+        aggregate[["Raw material", "Total to weigh (g)", "Total to weigh (mg)"]].to_excel(writer, index=False, sheet_name="Raw Material Summary")
+        result_df.to_excel(writer, index=False, sheet_name="Technical Details")
     export_col1, export_col2 = st.columns(2)
     with export_col1:
         st.download_button(
-            "📥 Download target calculation (Excel)",
+            "📥 Download batch weighing sheet (Excel)",
             data=export_buffer.getvalue(),
-            file_name="Target_Based_Formulation_Calculation.xlsx",
+            file_name="PharmaNutri_Batch_Weighing_Sheet.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             use_container_width=True
         )
     with export_col2:
-        csv_columns = [c for c in result_df.columns if c not in ["Required raw material per serving (mg)", "Batch quantity (mg)"]]
-        csv_output = result_df[csv_columns].to_csv(index=False).encode("utf-8-sig")
+        csv_output = simple_results.to_csv(index=False).encode("utf-8-sig")
         st.download_button(
-            "📥 Download target calculation (CSV)",
+            "📥 Download simple batch quantities (CSV)",
             data=csv_output,
-            file_name="Target_Based_Formulation_Calculation.csv",
+            file_name="PharmaNutri_Batch_Weighing_Sheet.csv",
             mime="text/csv",
             use_container_width=True
         )
