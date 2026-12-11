@@ -4,6 +4,11 @@ import periodictable
 import datetime
 import io
 import re
+import sqlite3
+import os
+import json
+import urllib.request
+import urllib.error
 from pathlib import Path
 
 # PDF imports
@@ -2091,15 +2096,153 @@ if st.session_state.target_calc_results:
 st.markdown("---")
 st.markdown("## 🏷️ Nutritional Information / Label Generator")
 NUTRIENT_LIBRARY_FILE = DATA_DIR / "nutrient_library.csv"
-with st.expander("📚 Nutrient and ingredient reporting library", expanded=False):
-    st.caption("Reference library for vitamins, minerals, botanicals, carotenoids and other supplement ingredients. Add synonyms and preferred label units as your portfolio expands. This library does not create an NRV where none is established.")
-    if NUTRIENT_LIBRARY_FILE.exists():
-        nutrient_library_df = pd.read_csv(NUTRIENT_LIBRARY_FILE).fillna("")
-        edited_nutrient_library = st.data_editor(nutrient_library_df, key="nutrient_library_editor", num_rows="dynamic", use_container_width=True, hide_index=True)
-        if st.button("💾 Save nutrient library", key="save_nutrient_library"):
-            edited_nutrient_library.to_csv(NUTRIENT_LIBRARY_FILE, index=False)
-            st.success("Nutrient library saved locally. Restart/reload the app if another session is using it.")
-        st.download_button("📥 Download nutrient library", nutrient_library_df.to_csv(index=False).encode("utf-8-sig"), file_name="PharmaNutri_Nutrient_Library.csv", mime="text/csv")
+NUTRIENT_DB_FILE = DATA_DIR / "pharmanutri_library.db"
+NUTRIENT_COLUMNS = ["Nutrient name", "Category", "Alternative names / synonyms", "Preferred label unit", "NRV lookup name", "NRV available in current EU reference"]
+
+# Google Sheets is the cloud store. A Google Apps Script web app acts as a small
+# authenticated API, avoiding paid database hosting and service-account setup.
+def get_google_sheets_config():
+    try:
+        secrets = st.secrets
+        return (str(secrets.get("PHARMANUTRI_SHEETS_WEBAPP_URL", "")).strip(),
+                str(secrets.get("PHARMANUTRI_SHEETS_TOKEN", "")).strip())
+    except Exception:
+        return (os.environ.get("PHARMANUTRI_SHEETS_WEBAPP_URL", "").strip(),
+                os.environ.get("PHARMANUTRI_SHEETS_TOKEN", "").strip())
+
+SHEETS_WEBAPP_URL, SHEETS_TOKEN = get_google_sheets_config()
+GOOGLE_SHEETS_ENABLED = bool(SHEETS_WEBAPP_URL and SHEETS_TOKEN)
+NUTRIENT_DB_BACKEND = "Google Sheets (cloud database)" if GOOGLE_SHEETS_ENABLED else "SQLite (local fallback)"
+
+
+def google_sheets_request(action, records=None):
+    if not GOOGLE_SHEETS_ENABLED:
+        raise RuntimeError("Google Sheets is not configured. Add the web app URL and token to Streamlit Secrets.")
+    payload = {"token": SHEETS_TOKEN, "action": action}
+    if records is not None:
+        payload["records"] = records
+    req = urllib.request.Request(SHEETS_WEBAPP_URL, data=json.dumps(payload).encode("utf-8"),
+                                headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=25) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except Exception as exc:
+        raise RuntimeError(f"Google Sheets request failed: {exc}") from exc
+    if not result.get("ok"):
+        raise RuntimeError(result.get("error", "Google Sheets returned an unknown error."))
+    return result
+
+
+def nutrient_db_load():
+    if GOOGLE_SHEETS_ENABLED:
+        result = google_sheets_request("list")
+        rows = result.get("records", [])
+        return pd.DataFrame(rows, columns=NUTRIENT_COLUMNS).fillna("")
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(NUTRIENT_DB_FILE)
+    conn.execute("""CREATE TABLE IF NOT EXISTS nutrient_library (
+        nutrient_name TEXT NOT NULL COLLATE NOCASE UNIQUE, category TEXT NOT NULL DEFAULT 'Other',
+        synonyms TEXT DEFAULT '', preferred_unit TEXT DEFAULT 'mg', nrv_lookup_name TEXT DEFAULT '',
+        eu_nrv_available TEXT DEFAULT 'No', updated_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    count = conn.execute("SELECT COUNT(*) FROM nutrient_library").fetchone()[0]
+    if count == 0 and NUTRIENT_LIBRARY_FILE.exists():
+        starter = pd.read_csv(NUTRIENT_LIBRARY_FILE).fillna("")
+        for _, r in starter.iterrows():
+            vals = [str(r.get(c, "")) for c in NUTRIENT_COLUMNS]
+            conn.execute("INSERT OR IGNORE INTO nutrient_library (nutrient_name,category,synonyms,preferred_unit,nrv_lookup_name,eu_nrv_available) VALUES (?,?,?,?,?,?)", vals)
+        conn.commit()
+    rows = conn.execute("SELECT nutrient_name,category,synonyms,preferred_unit,nrv_lookup_name,eu_nrv_available FROM nutrient_library ORDER BY category,nutrient_name").fetchall()
+    conn.close()
+    return pd.DataFrame(rows, columns=NUTRIENT_COLUMNS).fillna("")
+
+
+def nutrient_db_save(frame):
+    records = []
+    for _, row in frame.iterrows():
+        name = str(row.get("Nutrient name", "")).strip()
+        if not name:
+            continue
+        records.append({
+            "Nutrient name": name,
+            "Category": str(row.get("Category", "Other")).strip() or "Other",
+            "Alternative names / synonyms": str(row.get("Alternative names / synonyms", "")).strip(),
+            "Preferred label unit": str(row.get("Preferred label unit", "mg")).strip() or "mg",
+            "NRV lookup name": str(row.get("NRV lookup name", "")).strip(),
+            "NRV available in current EU reference": str(row.get("NRV available in current EU reference", "No")).strip() or "No",
+        })
+    # Reject duplicate names before replacing the stored library.
+    names = [r["Nutrient name"].casefold() for r in records]
+    if len(names) != len(set(names)):
+        raise ValueError("Duplicate ingredient names detected. Keep each nutrient name unique.")
+    if GOOGLE_SHEETS_ENABLED:
+        google_sheets_request("save", records)
+        return
+    conn = sqlite3.connect(NUTRIENT_DB_FILE)
+    try:
+        conn.execute("BEGIN")
+        conn.execute("DELETE FROM nutrient_library")
+        for r in records:
+            conn.execute("INSERT INTO nutrient_library (nutrient_name,category,synonyms,preferred_unit,nrv_lookup_name,eu_nrv_available,updated_at) VALUES (?,?,?,?,?,?,CURRENT_TIMESTAMP)", tuple(r[c] for c in NUTRIENT_COLUMNS))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def nutrient_db_add(record):
+    current = nutrient_db_load()
+    name = record["Nutrient name"].strip()
+    if name.casefold() in current["Nutrient name"].astype(str).str.casefold().tolist():
+        raise ValueError(f"'{name}' already exists in the ingredient library.")
+    nutrient_db_save(pd.concat([current, pd.DataFrame([record])], ignore_index=True))
+
+with st.expander("📚 Nutrient and ingredient library — persistent database", expanded=False):
+    st.caption("Add vitamins, minerals, botanicals, extracts, amino acids, fatty acids, enzymes, probiotics and custom ingredients. New records are saved to your Google Sheet when cloud storage is configured.")
+    if GOOGLE_SHEETS_ENABLED:
+        st.success("Google Sheets cloud storage is connected. Ingredient records are stored in your Google account and remain separate from GitHub code deployments.")
+    else:
+        st.warning("Google Sheets is not connected yet. The app is using local SQLite for now; on Streamlit Community Cloud, local data may be lost after restarts or redeployments. Follow GOOGLE_SHEETS_SETUP.md to connect your Google Sheet.")
+    st.caption(f"Database backend: {NUTRIENT_DB_BACKEND}")
+    with st.form("add_nutrient_library_record", clear_on_submit=True):
+        st.markdown("**Add a new nutrient or ingredient**")
+        add_a, add_b = st.columns(2)
+        with add_a:
+            new_nutrient_name = st.text_input("Nutrient / ingredient name", placeholder="e.g. Astaxanthin")
+            new_nutrient_category = st.selectbox("Category", ["Vitamin", "Mineral", "Botanical", "Carotenoid", "Amino acid", "Fatty acid", "Enzyme", "Probiotic", "Other"])
+            new_nutrient_unit = st.text_input("Preferred label unit", value="mg", help="Examples: mg, µg, g, CFU, mg α-TE, mg NE")
+        with add_b:
+            new_nutrient_synonyms = st.text_input("Alternative names / synonyms", placeholder="Separate names with semicolons")
+            new_nrv_name = st.text_input("NRV lookup name (optional)", help="Enter only when this ingredient maps to an established nutrient reference.")
+            new_eu_nrv = st.selectbox("Available in current EU NRV reference?", ["No", "Yes"])
+        add_nutrient_submitted = st.form_submit_button("➕ Add ingredient to database", use_container_width=True)
+    if add_nutrient_submitted:
+        if not new_nutrient_name.strip():
+            st.error("Enter a nutrient or ingredient name.")
+        else:
+            try:
+                nutrient_db_add({"Nutrient name": new_nutrient_name.strip(), "Category": new_nutrient_category,
+                    "Alternative names / synonyms": new_nutrient_synonyms.strip(), "Preferred label unit": new_nutrient_unit.strip() or "mg",
+                    "NRV lookup name": new_nrv_name.strip(), "NRV available in current EU reference": new_eu_nrv})
+                st.success(f"{new_nutrient_name.strip()} has been saved to the ingredient database.")
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Could not save ingredient: {exc}")
+    st.markdown("**Manage saved ingredients**")
+    try:
+        nutrient_library_df = nutrient_db_load()
+        edited_nutrient_library = st.data_editor(nutrient_library_df, key="nutrient_library_editor_db", num_rows="dynamic", use_container_width=True, hide_index=True)
+        if st.button("💾 Save library changes to database", key="save_nutrient_library_db"):
+            try:
+                nutrient_db_save(edited_nutrient_library)
+                st.success("Changes saved to your configured ingredient database.")
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Could not save ingredient changes: {exc}")
+        st.download_button("📥 Export nutrient database as CSV", nutrient_library_df.to_csv(index=False).encode("utf-8-sig"), file_name="PharmaNutri_Nutrient_Library.csv", mime="text/csv")
+    except Exception as exc:
+        st.error(f"Could not load the ingredient database: {exc}")
 st.caption("Create a consumer-facing nutrient panel from the current formulation. This is separate from the technical batch-weighing report.")
 
 if not st.session_state.get("target_calc_rows"):
