@@ -1164,22 +1164,31 @@ def _calculate_raw_material_requirement(item):
     overage_factor = 1.0 + overage / 100.0
 
     if item["mode"] == "IU potency":
-        iu_per_mg, common_name = lookup_iu_from_reference(item["material"])
-        if not iu_per_mg or float(iu_per_mg) <= 0:
-            raise ValueError("No verified IU-per-mg factor found for this material.")
-        raw_mg = (target_amount / float(iu_per_mg)) / assay_fraction * overage_factor
+        entered_potency = item.get("iu_potency")
+        entered_unit = item.get("iu_potency_unit", "IU/mg")
+        if entered_potency is not None and float(entered_potency) > 0:
+            iu_per_mg = float(entered_potency) / 1000.0 if entered_unit == "IU/g" else float(entered_potency)
+            common_name = item.get("iu_potency_source", "user-entered supplier/CoA potency")
+            potency_basis = f"{float(entered_potency):g} {entered_unit} (user-entered)"
+            raw_mg = (target_amount / iu_per_mg) * overage_factor
+        else:
+            iu_per_mg, common_name = lookup_iu_from_reference(item["material"])
+            if not iu_per_mg or float(iu_per_mg) <= 0:
+                raise ValueError("Enter a verified IU/g or IU/mg potency from the supplier specification or batch CoA.")
+            potency_basis = f"{float(iu_per_mg):g} IU/mg (reference default)"
+            raw_mg = (target_amount / float(iu_per_mg)) / assay_fraction * overage_factor
         return {
             "Nutrient target": item["target"],
             "Raw material": item["material"],
             "Target amount": f"{target_amount:g} IU",
             "Active fraction": f"{float(iu_per_mg):g} IU/mg",
-            "Assay": f"{assay:g}%",
+            "Assay": "Included in entered IU potency" if entered_potency is not None and float(entered_potency) > 0 else f"{assay:g}%",
             "Overage": f"{overage:g}%",
             "Required raw material per serving (mg)": raw_mg,
             "Batch quantity (mg)": raw_mg * batch_units,
             "Batch units": batch_units,
             "Dosage unit": item.get("dosage_unit", "serving"),
-            "Calculation basis": f"{iu_per_mg:g} IU/mg; {common_name or item['material']}"
+            "Calculation basis": f"{potency_basis}; {common_name or item['material']}"
         }
 
     if item["mode"] == "Custom active fraction":
@@ -1438,10 +1447,32 @@ with form_col4:
     unit_options = ["µg", "mg", "g"] if calc_mode != "IU potency" else ["IU"]
     target_unit_input = st.selectbox("Target unit", unit_options, key="target_calc_unit")
 with form_col5:
-    assay_input = st.number_input(
-        "Raw material assay / potency (%)", min_value=0.01, max_value=100.0,
-        value=100.0, step=0.1, key="target_calc_assay"
-    )
+    if calc_mode != "IU potency":
+        assay_input = st.number_input(
+            "Raw material assay / potency (%)", min_value=0.01, max_value=100.0,
+            value=100.0, step=0.1, key="target_calc_assay"
+        )
+    else:
+        assay_input = 100.0
+
+if calc_mode == "IU potency":
+    ref_iu, ref_common = lookup_iu_from_reference(material_choice) if material_choice else (None, None)
+    st.markdown("#### Supplier / batch potency override")
+    st.caption(f"Reference database default: {ref_iu:g} IU/mg" if ref_iu else "No reference potency found. Enter a value from the supplier specification or batch CoA.")
+    iu_col1, iu_col2 = st.columns([2, 1])
+    with iu_col1:
+        iu_potency_input = st.number_input("Actual potency from specification / CoA", min_value=0.000001, value=float(ref_iu * 1000 if ref_iu else 1.0), format="%.6f", key="target_calc_iu_potency", help="Enter the value exactly as reported, e.g. 1,500,000 IU/g or 1,500 IU/mg.")
+    with iu_col2:
+        iu_potency_unit_input = st.selectbox("Potency unit", ["IU/g", "IU/mg"], key="target_calc_iu_potency_unit")
+    potency_source_input = st.selectbox("Potency source", ["Reference database", "Batch COA", "Supplier specification"], key="target_calc_iu_source")
+    if potency_source_input == "Reference database":
+        iu_potency_input = None
+    else:
+        st.info("Entered IU potency is treated as the measured activity of the material. Percentage assay is not applied again, preventing double correction.")
+else:
+    iu_potency_input = None
+    iu_potency_unit_input = "IU/mg"
+    potency_source_input = "Reference database"
 
 overage_input = st.number_input(
     "Formulation overage (%)", min_value=0.0, max_value=500.0,
@@ -1467,7 +1498,10 @@ if st.button("➕ Add nutrient/raw material requirement", disabled=add_disabled,
         "batch_units": float(batch_units_input),
         "dosage_unit": dosage_unit_label,
         "stoich": float(stoich_input),
-        "active_fraction": float(active_fraction_input)
+        "active_fraction": float(active_fraction_input),
+        "iu_potency": float(iu_potency_input) if calc_mode == "IU potency" and iu_potency_input is not None else None,
+        "iu_potency_unit": iu_potency_unit_input if calc_mode == "IU potency" else "IU/mg",
+        "iu_potency_source": potency_source_input if calc_mode == "IU potency" else "Reference database"
     })
     st.session_state.target_calc_results = []
     st.success(f"Added {selected_target} from {material_choice}.")
