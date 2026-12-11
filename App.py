@@ -2084,6 +2084,141 @@ if st.session_state.target_calc_results:
         key="download_controlled_formulation_pdf"
     )
 
+# ============================================================================
+# NUTRITIONAL INFORMATION / CONSUMER LABEL GENERATOR
+# Uses formulation targets (nutrient content), never raw-material weighing mass.
+# ============================================================================
+st.markdown("---")
+st.markdown("## 🏷️ Nutritional Information / Label Generator")
+NUTRIENT_LIBRARY_FILE = DATA_DIR / "nutrient_library.csv"
+with st.expander("📚 Nutrient and ingredient reporting library", expanded=False):
+    st.caption("Reference library for vitamins, minerals, botanicals, carotenoids and other supplement ingredients. Add synonyms and preferred label units as your portfolio expands. This library does not create an NRV where none is established.")
+    if NUTRIENT_LIBRARY_FILE.exists():
+        nutrient_library_df = pd.read_csv(NUTRIENT_LIBRARY_FILE).fillna("")
+        edited_nutrient_library = st.data_editor(nutrient_library_df, key="nutrient_library_editor", num_rows="dynamic", use_container_width=True, hide_index=True)
+        if st.button("💾 Save nutrient library", key="save_nutrient_library"):
+            edited_nutrient_library.to_csv(NUTRIENT_LIBRARY_FILE, index=False)
+            st.success("Nutrient library saved locally. Restart/reload the app if another session is using it.")
+        st.download_button("📥 Download nutrient library", nutrient_library_df.to_csv(index=False).encode("utf-8-sig"), file_name="PharmaNutri_Nutrient_Library.csv", mime="text/csv")
+st.caption("Create a consumer-facing nutrient panel from the current formulation. This is separate from the technical batch-weighing report.")
+
+if not st.session_state.get("target_calc_rows"):
+    st.info("Add nutrient targets in the Formulation Calculator first. They will appear here automatically.")
+else:
+    label_c1, label_c2, label_c3 = st.columns(3)
+    with label_c1:
+        label_product_name = st.text_input("Label product name", value=str(product_name_report or ""), key="label_product_name")
+    with label_c2:
+        label_serving_count = st.number_input("Serving size (units)", min_value=1, value=1, step=1, key="label_serving_count")
+    with label_c3:
+        label_serving_unit = st.selectbox("Serving unit", ["tablet", "capsule", "softgel", "sachet", "mL", "5 mL", "serving", "Other"], key="label_serving_unit")
+    if label_serving_unit == "Other":
+        label_serving_unit = st.text_input("Custom serving unit", value="serving", key="label_custom_serving_unit")
+
+    label_market = st.selectbox(
+        "NRV reference market", ["EU (Regulation 1169/2011)", "Nigeria / NAFDAC (enter verified values)", "Custom / other market (enter verified values)"],
+        key="label_nrv_market", help="The supplied reference file contains EU NRVs. Do not treat EU values as Nigerian requirements. Enter verified market-specific values where required."
+    )
+    nrv_df = pd.read_csv(NRV_FILE) if NRV_FILE.exists() else pd.DataFrame(columns=["Nutrient_Name", "NRV_Value", "NRV_Unit", "Reference"])
+    nrv_lookup = {}
+    for _, nr in nrv_df.iterrows():
+        nrv_lookup[str(nr.get("Nutrient_Name", "")).strip().lower()] = (nr.get("NRV_Value"), str(nr.get("NRV_Unit", "")), str(nr.get("Reference", "")))
+    aliases = {
+        "vitamin b1": "thiamine", "thiamine": "thiamine", "vitamin b2": "riboflavin", "riboflavin": "riboflavin",
+        "vitamin b3": "niacin", "niacin": "niacin", "folic acid": "folate", "folate": "folate",
+        "vitamin d3": "vitamin d", "vitamin d2": "vitamin d", "vitamin a (retinol equivalents)": "vitamin a",
+    }
+    label_records = []
+    for item in st.session_state.target_calc_rows:
+        nutrient = str(item.get("target", "Nutrient"))
+        unit = str(item.get("unit", "mg"))
+        amount = float(item.get("target_amount", 0) or 0) * int(label_serving_count)
+        # IU targets remain IU; mass targets retain their entered unit. Conversion is not guessed.
+        nrv_key = aliases.get(nutrient.lower(), nutrient.lower())
+        ref = nrv_lookup.get(nrv_key)
+        nrv_value, nrv_unit, nrv_source = (ref if ref else (None, "", ""))
+        # Only calculate NRV when the nutrient amount is in the same unit as the reference.
+        comparable = (nrv_value is not None and unit.strip().lower() == nrv_unit.strip().lower())
+        nrv_pct = round(amount / float(nrv_value) * 100, 1) if comparable and float(nrv_value) > 0 else None
+        label_records.append({
+            "Nutrient / ingredient": nutrient,
+            "Average amount": amount,
+            "Unit": unit,
+            "% NRV": nrv_pct,
+            "NRV reference value": float(nrv_value) if nrv_value is not None else None,
+            "NRV unit": nrv_unit,
+            "Display on label": True,
+            "Reference / notes": nrv_source if nrv_source else "No matched NRV — verify or leave blank"
+        })
+    label_base = pd.DataFrame(label_records)
+    st.markdown("### Edit label content")
+    st.caption("You can rename nutrients, adjust the declared label amount/unit, add botanical or other ingredients, and hide rows. Any manually edited amount must be supported by your approved formulation and specification.")
+    label_editor_key = "nutrition_label_editor_" + str(abs(hash(tuple((r['Nutrient / ingredient'], r['Average amount'], r['Unit']) for r in label_records))))
+    edited_label = st.data_editor(
+        label_base, key=label_editor_key, use_container_width=True, hide_index=True, num_rows="dynamic",
+        column_config={
+            "Nutrient / ingredient": st.column_config.TextColumn("Nutrient / ingredient", required=True),
+            "Average amount": st.column_config.NumberColumn("Average amount", min_value=0.0, format="%.6g", required=True),
+            "Unit": st.column_config.TextColumn("Unit", required=True),
+            "% NRV": st.column_config.NumberColumn("% NRV (manual or matched)", min_value=0.0, format="%.1f"),
+            "NRV reference value": st.column_config.NumberColumn("NRV reference value", min_value=0.0, format="%.6g"),
+            "NRV unit": st.column_config.TextColumn("NRV unit"),
+            "Display on label": st.column_config.CheckboxColumn("Display on label"),
+            "Reference / notes": st.column_config.TextColumn("Reference / notes", width="large"),
+        }
+    )
+    # Recalculate only matched, unit-compatible values when the selected market is EU.
+    # Manual NRV fields are retained for markets whose validated references are supplied by the user.
+    display_df = edited_label[edited_label["Display on label"] == True].copy()
+    if label_market == "EU (Regulation 1169/2011)":
+        for ix, row in display_df.iterrows():
+            rv = row.get("NRV reference value")
+            ru = str(row.get("NRV unit", ""))
+            if pd.notna(rv) and float(rv) > 0 and str(row.get("Unit", "")).strip().lower() == ru.strip().lower():
+                display_df.loc[ix, "% NRV"] = round(float(row["Average amount"]) / float(rv) * 100, 1)
+            elif pd.isna(row.get("% NRV")):
+                display_df.loc[ix, "% NRV"] = None
+    st.markdown("### Label preview")
+    preview = pd.DataFrame({
+        "Nutritional Information": display_df["Nutrient / ingredient"],
+        f"Average per {label_serving_count} {label_serving_unit}{'s' if label_serving_count != 1 and label_serving_unit in ['tablet','capsule','softgel','sachet'] else ''}": display_df.apply(lambda r: f"{float(r['Average amount']):g} {r['Unit']}", axis=1),
+        "% NRV*": display_df["% NRV"].apply(lambda x: f"{float(x):g}" if pd.notna(x) else "—")
+    })
+    st.dataframe(preview, use_container_width=True, hide_index=True)
+    if label_market != "EU (Regulation 1169/2011)":
+        st.warning("NRV values for this market are not preloaded here. Enter only values verified against the applicable current regulatory reference; unverified NRVs should remain blank.")
+    else:
+        st.caption("*EU NRV values are sourced from the application's nrv_reference.csv. Values are calculated only when the nutrient amount unit matches the NRV unit. This is a development preview, not final regulatory label approval.")
+
+    csv_bytes = preview.to_csv(index=False).encode("utf-8-sig")
+    st.download_button("📥 Download nutritional information (CSV)", csv_bytes, file_name="PharmaNutri_Nutritional_Information.csv", mime="text/csv", use_container_width=True)
+    xbuf = io.BytesIO()
+    with pd.ExcelWriter(xbuf, engine="openpyxl") as writer:
+        preview.to_excel(writer, index=False, sheet_name="Nutritional Information")
+        edited_label.to_excel(writer, index=False, sheet_name="Label Data and References")
+    st.download_button("📊 Download label data (Excel)", xbuf.getvalue(), file_name="PharmaNutri_Nutritional_Information.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True)
+
+    label_pdf_buffer = io.BytesIO()
+    label_doc = SimpleDocTemplate(label_pdf_buffer, pagesize=A4, rightMargin=18*mm, leftMargin=18*mm, topMargin=18*mm, bottomMargin=18*mm)
+    label_styles = getSampleStyleSheet()
+    label_story = [Paragraph("NUTRITIONAL INFORMATION", label_styles["Title"]), Spacer(1, 5),
+                   Paragraph(f"{label_product_name or 'Product'} — Average per {label_serving_count} {label_serving_unit}", label_styles["Normal"]), Spacer(1, 10)]
+    pdf_data = [["Nutritional Information", "Average amount", "% NRV*"]]
+    for _, rr in display_df.iterrows():
+        pct = "—" if pd.isna(rr.get("% NRV")) else f"{float(rr['% NRV']):g}"
+        pdf_data.append([Paragraph(str(rr["Nutrient / ingredient"]), label_styles["BodyText"]), f"{float(rr['Average amount']):g} {rr['Unit']}", pct])
+    label_table = Table(pdf_data, colWidths=[85*mm, 55*mm, 30*mm], repeatRows=1, hAlign="LEFT")
+    label_table.setStyle(TableStyle([
+        ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#1f4e78")), ("TEXTCOLOR", (0,0), (-1,0), colors.white),
+        ("GRID", (0,0), (-1,-1), .4, colors.grey), ("VALIGN", (0,0), (-1,-1), "MIDDLE"),
+        ("LEFTPADDING", (0,0), (-1,-1), 7), ("RIGHTPADDING", (0,0), (-1,-1), 7),
+        ("TOPPADDING", (0,0), (-1,-1), 7), ("BOTTOMPADDING", (0,0), (-1,-1), 7),
+        ("ROWBACKGROUNDS", (0,1), (-1,-1), [colors.white, colors.HexColor("#f4f7fa")])
+    ]))
+    label_story += [label_table, Spacer(1, 8), Paragraph("*NRV percentages are shown only where a compatible, selected reference is available. Verify all label declarations and market-specific requirements before artwork approval.", label_styles["Italic"])]
+    label_doc.build(label_story)
+    st.download_button("📄 Download printable nutritional panel (PDF)", label_pdf_buffer.getvalue(), file_name="PharmaNutri_Nutritional_Information.pdf", mime="application/pdf", use_container_width=True)
+
 st.info(
     "Technical control: calculated quantities are only as reliable as the selected chemical form, "
     "stoichiometric coefficient, assay and reference data. Verify these against the approved "

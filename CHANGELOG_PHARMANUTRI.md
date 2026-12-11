@@ -23,3 +23,11 @@
 - Added offline regression tests under `tests/test_formula_parser.py`.
 - Tested all non-empty, non-variable formulas in `data/mw_reference.csv`; all 127 rows parsed successfully.
 - Full live Streamlit UI and export testing still requires installing the dependencies in `requirements.txt` in a connected environment.
+
+## Nutritional Information / Label Generator
+- Added a consumer-facing nutritional panel generated from per-unit formulation nutrient targets, separate from the technical raw-material batch weighing report.
+- Added serving size/unit controls, editable nutrient display names and label amounts, optional custom rows for botanicals and other ingredients, and row visibility controls.
+- Added PDF, Excel and CSV exports for the nutritional panel.
+- Added an editable nutrient reporting library covering common vitamins, minerals, carotenoids, botanicals and other supplement ingredients.
+- NRV calculations are shown only when a matching reference exists and the entered label unit matches the reference unit. The supplied NRV database is EU Regulation 1169/2011; Nigeria/NAFDAC is selectable but requires verified market-specific NRV values to be entered rather than assuming EU values apply.
+- Label preview is a development aid and does not constitute regulatory label approval. Verify ingredient identity, nutrient equivalents, tolerances, claims and applicable market requirements before artwork/release.
