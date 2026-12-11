@@ -1331,7 +1331,7 @@ st.download_button(
 )
 bulk_formula_file = st.file_uploader(
     "Upload product formula (Excel or CSV)", type=["xlsx", "csv"], key="product_formula_bulk_upload",
-    help="One row per ingredient. Use exact raw-material names from your uploaded inventory where possible."
+    help="One row per ingredient. Use exact raw-material names from your uploaded inventory. PharmaNutri will automatically suggest matching IU or molecular-weight references where a known match exists."
 )
 if bulk_formula_file is not None:
     try:
@@ -1347,8 +1347,41 @@ if bulk_formula_file is not None:
         }.items():
             if _col not in _bulk_df.columns:
                 _bulk_df[_col] = _default
+        # Automatically resolve reference names from the uploaded raw-material name.
+        # Exact inventory names remain the source of truth; chemical references are
+        # selected from the application's own IU/MW reference tables.
+        _auto_reference_map = {
+            "Vitamin A Palmitate Powder": ("Vitamin A Palmitate", "IU potency", "Vitamin A"),
+            "Beta-Carotene Powder": ("Beta Carotene", "IU potency", "Beta Carotene"),
+            "Vitamine E Acetate powder": ("DL-alpha Tocopheryl Acetate", "IU potency", "Vitamin E"),
+            "ascorbic acid coated": ("Ascorbic Acid", "Custom active fraction", "Vitamin C"),
+            "Magnesium Oxide Granular": ("Magnesium Oxide", "Elemental mineral", "Magnesium"),
+            "Copper Sulfate Pentahydrate (5H2O)": ("Copper Sulphate Pentahydrate", "Elemental mineral", "Copper"),
+            "Manganese Sulfate Monohydtrate": ("Manganese Sulphate Monohydrate", "Elemental mineral", "Manganese"),
+            "Chromium trichloride": ("Chromium Trichloride Anhydrous", "Elemental mineral", "Chromium"),
+            "Sodium Selenite": ("Sodium Selenite Anhydrous", "Elemental mineral", "Selenium"),
+            "Zinc Sulfate Heptahydrate": ("Zinc Sulphate Heptahydrate", "Elemental mineral", "Zinc"),
+            "Lutein Powder (Marigold Extract)": ("Lutein Powder (Marigold Extract)", "Custom active fraction", "Lutein"),
+            "Zeaxanthin Powder": ("Zeaxanthin Powder", "Custom active fraction", "Zeaxanthin"),
+        }
+        _auto_match_notes = []
+        for _row_i, _row in _bulk_df.iterrows():
+            _raw_name = str(_row.get("Raw Material", "")).strip()
+            if _raw_name in _auto_reference_map:
+                _ref_name, _suggested_mode, _suggested_target = _auto_reference_map[_raw_name]
+                _bulk_df.at[_row_i, "Calculation Reference / Chemical Form"] = _ref_name
+                _bulk_df.at[_row_i, "Calculation Method"] = _suggested_mode
+                if not str(_row.get("Target Nutrient", "")).strip():
+                    _bulk_df.at[_row_i, "Target Nutrient"] = _suggested_target
+                _auto_match_notes.append(f"{_raw_name} → {_ref_name}")
+        if _auto_match_notes:
+            with st.expander("🔗 Automatic database matches", expanded=True):
+                st.success("PharmaNutri matched these raw materials to its reference databases:")
+                for _match_note in _auto_match_notes:
+                    st.write("• " + _match_note)
+                st.warning("Chromium trichloride and sodium selenite have no hydrate specified in the inventory name. The listed anhydrous references are provisional matches; confirm the supplier COA/specification before approving calculations.")
         _bulk_df = _bulk_df[bulk_template_columns]
-        st.caption("Review and correct any values below before importing. You can edit the table directly.")
+        st.caption("Review and correct any values below before importing. Raw-material names are checked against your inventory; calculation references and methods are suggested automatically from the reference databases.")
         _edited_bulk_df = st.data_editor(_bulk_df, use_container_width=True, num_rows="dynamic", key="product_formula_bulk_editor")
         if st.button("➕ Import all formula ingredients", type="primary", key="import_product_formula_bulk"):
             _new_rows = []
