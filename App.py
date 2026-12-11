@@ -1350,20 +1350,29 @@ if "target_calc_rows" not in st.session_state:
 if "target_calc_results" not in st.session_state:
     st.session_state.target_calc_results = []
 
-# Bulk product formula import: allows users to load a complete product formula
-# and edit all ingredient targets / potency parameters in one table.
+# Product-level production quantity is entered once, not repeated on ingredient rows.
+st.markdown("### 🏭 Product production settings")
+production_units_input = st.number_input(
+    "NUMBER OF TABLETS / UNITS TO MANUFACTURE",
+    min_value=1, max_value=10000000, value=50, step=1,
+    key="target_calc_batch_units",
+    help="Enter the production quantity once for the whole product. It applies to every ingredient row in the uploaded formula."
+)
+st.info(f"Production quantity: **{int(production_units_input):,} units**. Enter each nutrient target as the amount required per ONE tablet/capsule/serving.")
+
+# Bulk product formula import: one row per ingredient; no repeated batch-size column.
 st.markdown("### 📥 Upload a complete product formula")
 st.caption("Instead of adding ingredients one at a time, download the Excel template, enter all ingredients for one product, upload it, review/edit the rows, then import the complete formula.")
 bulk_template_columns = [
-    "Product Name", "Dosage Form", "Number of Units", "Raw Material",
+    "Product Name", "Dosage Form", "Raw Material",
     "Calculation Reference / Chemical Form", "Calculation Method", "Target Nutrient", "Target per Unit", "Target Unit",
     "Assay (%)", "Overage (%)", "Active Fraction (%)", "IU Potency",
     "IU Potency Unit", "Potency Source", "Target Units per Molecule"
 ]
 bulk_template = pd.DataFrame([
-    ["Example Multivitamin", "Tablet", 100000, "ascorbic acid coated", "Ascorbic Acid", "Custom active fraction", "Vitamin C", 100, "mg", 100, 0, 100, "", "IU/g", "Batch COA", 1],
-    ["Example Multivitamin", "Tablet", 100000, "Magnesium Oxide Granular", "Magnesium Oxide", "Elemental mineral", "Mg", 100, "mg", 100, 0, "", "", "IU/g", "Reference database", 1],
-    ["Example Multivitamin", "Tablet", 100000, "Cholecalciferol", "Cholecalciferol", "IU potency", "Vitamin D3", 400, "IU", 100, 0, "", 40000, "IU/mg", "Batch COA", 1],
+    ["Example Multivitamin", "Tablet", "ascorbic acid coated", "Ascorbic Acid", "Custom active fraction", "Vitamin C", 100, "mg", 100, 0, 100, "", "IU/g", "Batch COA", 1],
+    ["Example Multivitamin", "Tablet", "Magnesium Oxide Granular", "Magnesium Oxide", "Elemental mineral", "Mg", 100, "mg", 100, 0, "", "", "IU/g", "Reference database", 1],
+    ["Example Multivitamin", "Tablet", "Cholecalciferol", "Cholecalciferol", "IU potency", "Vitamin D3", 400, "IU", 100, 0, "", 40000, "IU/mg", "Batch COA", 1],
 ], columns=bulk_template_columns)
 bulk_tpl_io = io.BytesIO()
 with pd.ExcelWriter(bulk_tpl_io, engine="openpyxl") as _writer:
@@ -1382,8 +1391,12 @@ if bulk_formula_file is not None:
     try:
         _bulk_df = pd.read_csv(bulk_formula_file) if bulk_formula_file.name.lower().endswith(".csv") else pd.read_excel(bulk_formula_file)
         _bulk_df.columns = [str(c).strip() for c in _bulk_df.columns]
+        # Backward compatibility: ignore the old repeated per-ingredient batch-size column.
+        # The single product-level input above is always authoritative.
+        if "Number of Units" in _bulk_df.columns:
+            _bulk_df = _bulk_df.drop(columns=["Number of Units"])
         for _col, _default in {
-            "Product Name": "", "Dosage Form": "Tablet", "Number of Units": 1,
+            "Product Name": "", "Dosage Form": "Tablet",
             "Raw Material": "", "Calculation Reference / Chemical Form": "", "Calculation Method": "Custom active fraction",
             "Target Nutrient": "", "Target per Unit": 0, "Target Unit": "mg",
             "Assay (%)": 100, "Overage (%)": 0, "Active Fraction (%)": 100,
@@ -1487,7 +1500,7 @@ if bulk_formula_file is not None:
                         "target_amount": float(_r["Target per Unit"]), "unit": str(_r["Target Unit"]).strip(),
                         "assay": _assay_value, "assay_assumed_blank": _assay_blank,
                         "overage": float(_r["Overage (%)"]),
-                        "batch_units": float(_r["Number of Units"]),
+                        "batch_units": float(production_units_input),
                         "dosage_unit": str(_r["Dosage Form"]).strip().lower() or "unit",
                         "stoich": float(_r["Target Units per Molecule"]),
                         "active_fraction": float(_r["Active Fraction (%)"]),
@@ -1513,14 +1526,6 @@ if bulk_formula_file is not None:
 st.markdown("---")
 st.markdown("## 🧪 Formulate a tablet, capsule or serving")
 st.caption("Enter your nutrient targets per tablet/capsule/serving. Set the production quantity once below; PharmaNutri calculates per-unit and total batch raw-material requirements automatically.")
-production_units_input = st.number_input(
-    "NUMBER OF TABLETS / UNITS TO MANUFACTURE",
-    min_value=1, max_value=10000000, value=50, step=1,
-    key="target_calc_batch_units",
-    help="Enter the number of tablets, capsules, sachets or servings. This one quantity is applied to every ingredient in the formulation."
-)
-st.info(f"Production quantity: **{int(production_units_input):,} units**. All ingredient targets are interpreted as amounts per one unit; batch quantities are calculated automatically.")
-
 with st.expander("📚 View uploaded raw-material database", expanded=False):
     _raw_library_preview = load_raw_material_library()
     st.caption(f"{len(_raw_library_preview)} ingredients imported from your uploaded inventory. Strengths and markers are shown as supplied and require specification/CoA verification.")
