@@ -25,19 +25,20 @@ ATE_FILE     = DATA_DIR / "ate_reference.csv"
 NRV_FILE     = DATA_DIR / "nrv_reference.csv"
 BASE_MW_FILE = DATA_DIR / "base_mw_reference.csv"
 DETECT_FILE  = DATA_DIR / "detection_rules.csv"
+RAW_MATERIAL_FILE = DATA_DIR / "raw_material_library.csv"
 
 # ==========================================
 # APP CONFIG
 # ==========================================
-st.set_page_config(page_title="Supplement Converter", page_icon="💊", layout="wide")
+st.set_page_config(page_title="PharmaNutri | Formulation Calculator", page_icon="💊", layout="wide")
 st.markdown("""
 <style>
     .main-header { font-size: 2.5rem; color: #1f77b4; text-align: center; margin-bottom: 0.5rem; }
     .sub-header { text-align: center; color: #666; margin-bottom: 2rem; }
 </style>
 """, unsafe_allow_html=True)
-st.markdown('<h1 class="main-header">💊 Supplement Converter</h1>', unsafe_allow_html=True)
-st.markdown('<p class="sub-header">Fully config-driven — all data lives in data/*.csv.</p>', unsafe_allow_html=True)
+st.markdown('<h1 class="main-header">💊 PharmaNutri</h1>', unsafe_allow_html=True)
+st.markdown('<p class="sub-header">Simple supplement formulation, per-tablet calculations and batch material planning.</p>', unsafe_allow_html=True)
 
 def parse_chemical_formula(formula):
     """Parse elemental counts from formulas, including nested groups and hydrates.
@@ -184,6 +185,20 @@ def load_nrv_reference():
 
 def load_base_mw_reference():
     return load_csv(BASE_MW_FILE, ["Base_Name", "Base_MW", "Formula", "Target_Class", "Notes"])
+
+@st.cache_data(ttl=60)
+def load_raw_material_library():
+    """Load the user's uploaded raw-material inventory as a selectable library."""
+    if not RAW_MATERIAL_FILE.exists():
+        return pd.DataFrame(columns=["Material_Name", "Latin_Name", "Declared_Strength", "Declared_Active_or_Marker", "Marker_Strength", "Source", "Verification_Status"])
+    try:
+        df = pd.read_csv(RAW_MATERIAL_FILE).fillna("")
+        if "Material_Name" in df.columns:
+            df = df[df["Material_Name"].astype(str).str.strip().ne("")]
+            df = df.drop_duplicates(subset=["Material_Name"], keep="first")
+        return df
+    except Exception:
+        return pd.DataFrame(columns=["Material_Name", "Latin_Name", "Declared_Strength", "Declared_Active_or_Marker", "Marker_Strength", "Source", "Verification_Status"])
 
 def load_detection_rules():
     df = load_csv(DETECT_FILE, ["Keyword", "Detected_Target", "Rule_Type", "Priority", "Notes"])
@@ -1163,6 +1178,7 @@ def _calculate_raw_material_requirement(item):
             "Required raw material per serving (mg)": raw_mg,
             "Batch quantity (mg)": raw_mg * batch_units,
             "Batch units": batch_units,
+            "Dosage unit": item.get("dosage_unit", "serving"),
             "Calculation basis": f"{iu_per_mg:g} IU/mg; {common_name or item['material']}"
         }
 
@@ -1182,6 +1198,7 @@ def _calculate_raw_material_requirement(item):
             "Required raw material per serving (mg)": raw_mg,
             "Batch quantity (mg)": raw_mg * batch_units,
             "Batch units": batch_units,
+            "Dosage unit": item.get("dosage_unit", "serving"),
             "Calculation basis": "User-entered active fraction; verify against specification/CoA"
         }
 
@@ -1229,6 +1246,7 @@ def _calculate_raw_material_requirement(item):
         "Required raw material per serving (mg)": raw_mg,
         "Batch quantity (mg)": raw_mg * batch_units,
         "Batch units": batch_units,
+        "Dosage unit": item.get("dosage_unit", "serving"),
         "Calculation basis": (
             f"{stoich:g} target unit(s) per molecule; ingredient MW={ingredient_mw:g}; "
             f"nutrient fraction={nutrient_fraction:.8f}"
@@ -1242,17 +1260,22 @@ if "target_calc_results" not in st.session_state:
     st.session_state.target_calc_results = []
 
 st.markdown("---")
-st.markdown("## 🎯 Target-Based Formulation Calculator")
-st.caption(
-    "ADDITIONAL FUNCTION — enter the amount of nutrient or active you want in the finished "
-    "serving, select the raw material form, and calculate the quantity of raw material required. "
-    "Your existing conversion workflow remains unchanged."
-)
+st.markdown("## 🧪 Formulate a tablet, capsule or serving")
+st.caption("Choose an ingredient from your uploaded raw-material database, enter the nutrient target for ONE unit, then enter how many units you want to manufacture. PharmaNutri calculates the ingredient quantity per unit and for the whole batch.")
+
+with st.expander("📚 View uploaded raw-material database", expanded=False):
+    _raw_library_preview = load_raw_material_library()
+    st.caption(f"{len(_raw_library_preview)} ingredients imported from your uploaded inventory. Strengths and markers are shown as supplied and require specification/CoA verification.")
+    st.dataframe(_raw_library_preview, use_container_width=True, hide_index=True)
 
 with st.expander("How this calculator works", expanded=False):
     st.markdown(
         """
-        **Direct-assay premix example:** For Sodium Molybdate Premix (0.5% Mo), select **Custom active fraction**, enter target name `Molybdenum`, material `Sodium Molybdate Premix (0.5% Mo)`, and active fraction `0.48`. Set assay to `100` because 0.48% is already the actual elemental Mo potency from the CoA. Do not enter 0.48% again as the assay. Pure sodium molybdate salts remain available under Elemental mineral and use their molecular formulas.
+        **Your workflow:** First enter the target amount per tablet/capsule/serving. Then enter the batch quantity (number of tablets/capsules/servings). The result shows raw material required per unit and total for the batch.
+
+**Ingredient library:** The ingredient dropdown is populated from your uploaded raw-material inventory. A declared strength is shown as a guide only; confirm the exact potency and assay from the supplier specification and batch CoA before calculation.
+
+**Direct-assay premix example:** For Sodium Molybdate Premix (0.5% Mo), select **Custom active fraction**, enter target name `Molybdenum`, material `Sodium Molybdate Premix (0.5% Mo)`, and active fraction `0.48`. Set assay to `100` because 0.48% is already the actual elemental Mo potency from the CoA. Do not enter 0.48% again as the assay. Pure sodium molybdate salts remain available under Elemental mineral and use their molecular formulas.
 
         **Direct-assay premix:** For Sodium Molybdate Premix (0.5% Mo), use Custom active fraction, enter target `Molybdenum`, material `Sodium Molybdate Premix (0.5% Mo)`, and active fraction `0.48`. Set assay to 100%, because 0.48% is already the actual elemental Mo potency from the CoA. Pure sodium molybdate salts remain separately selectable under Elemental mineral and use their molecular formulas.
 
@@ -1323,7 +1346,22 @@ else:
 form_col1, form_col2 = st.columns(2)
 with form_col1:
     if calc_mode == "Custom active fraction":
-        material_choice = st.text_input("Raw material name", value="Turmeric extract 95%", key="target_calc_custom_material")
+        raw_library = load_raw_material_library()
+        raw_names = raw_library["Material_Name"].dropna().astype(str).tolist() if not raw_library.empty else []
+        material_options = ["-- Select from uploaded raw-material database --"] + raw_names + ["Enter a material not in the database"]
+        chosen_library_material = st.selectbox("Choose ingredient from your uploaded raw-material database", material_options, key="target_calc_library_material")
+        if chosen_library_material == "Enter a material not in the database":
+            material_choice = st.text_input("Enter raw material name", value="", key="target_calc_custom_material")
+        elif chosen_library_material == "-- Select from uploaded raw-material database --":
+            material_choice = ""
+        else:
+            material_choice = chosen_library_material
+            selected_library_row = raw_library[raw_library["Material_Name"].astype(str) == chosen_library_material].iloc[0]
+            library_strength = str(selected_library_row.get("Declared_Strength", ""))
+            library_marker = str(selected_library_row.get("Declared_Active_or_Marker", ""))
+            library_marker_strength = str(selected_library_row.get("Marker_Strength", ""))
+            st.caption(f"Inventory declaration: {library_strength or 'Not stated'} | Active/marker: {library_marker or 'Not stated'} {library_marker_strength}".strip())
+            st.warning("Inventory values are reference information only. Confirm potency and assay against the current approved specification and batch CoA.")
     elif source_options:
         material_choice = st.selectbox("Select raw material / chemical form", source_options, key="target_calc_material")
     else:
@@ -1360,10 +1398,19 @@ with form_col2:
     else:
         stoich_input = 1.0
 
+dose_col1, dose_col2 = st.columns(2)
+with dose_col1:
+    dosage_unit = st.selectbox("What are you formulating?", ["Tablet", "Capsule", "Sachet", "Serving", "Other unit"], key="target_calc_dosage_unit")
+with dose_col2:
+    if dosage_unit == "Other unit":
+        dosage_unit_label = st.text_input("Unit name", value="unit", key="target_calc_other_unit")
+    else:
+        dosage_unit_label = dosage_unit.lower()
+
 form_col3, form_col4, form_col5 = st.columns(3)
 with form_col3:
     target_amount_input = st.number_input(
-        "Desired amount per serving", min_value=0.000001, value=120.0,
+        f"Desired nutrient / active per {dosage_unit_label}", min_value=0.000001, value=120.0,
         format="%.6f", key="target_calc_amount"
     )
 with form_col4:
@@ -1381,7 +1428,7 @@ overage_input = st.number_input(
     help="Applied to the desired active target before calculating the raw material requirement."
 )
 batch_units_input = st.number_input(
-    "Number of servings / units in batch", min_value=1, max_value=10000000,
+    f"Number of {dosage_unit_label}s to manufacture", min_value=1, max_value=10000000,
     value=1000, step=100, key="target_calc_batch_units",
     help="Calculates both the raw material needed per serving and the total batch quantity."
 )
@@ -1397,6 +1444,7 @@ if st.button("➕ Add nutrient/raw material requirement", disabled=add_disabled,
         "assay": float(assay_input),
         "overage": float(overage_input),
         "batch_units": float(batch_units_input),
+        "dosage_unit": dosage_unit_label,
         "stoich": float(stoich_input),
         "active_fraction": float(active_fraction_input)
     })
@@ -1410,10 +1458,11 @@ if st.session_state.target_calc_rows:
         {
             "Target": r["target"],
             "Raw material": r["material"],
-            "Desired amount": f'{r["target_amount"]:g} {r["unit"]}',
+            "Desired amount per unit": f'{r["target_amount"]:g} {r["unit"]}',
             "Assay (%)": r["assay"],
             "Overage (%)": r["overage"],
-            "Batch units": r.get("batch_units", 1),
+            "Dosage unit": r.get("dosage_unit", "serving"),
+            "Batch quantity": r.get("batch_units", 1),
             "Method": r["mode"]
         } for r in st.session_state.target_calc_rows
     ])
@@ -1450,8 +1499,8 @@ if st.session_state.get("target_calc_errors"):
 if st.session_state.target_calc_results:
     st.markdown("### Calculated raw material quantities")
     result_df = pd.DataFrame(st.session_state.target_calc_results)
-    result_df["Raw material per serving (mg)"] = result_df["Required raw material per serving (mg)"].map(lambda x: round(float(x), 6))
-    result_df["Raw material per serving (g)"] = result_df["Required raw material per serving (mg)"].map(lambda x: round(float(x) / 1000.0, 8))
+    result_df["Raw material per unit (mg)"] = result_df["Required raw material per serving (mg)"].map(lambda x: round(float(x), 6))
+    result_df["Raw material per unit (g)"] = result_df["Required raw material per serving (mg)"].map(lambda x: round(float(x) / 1000.0, 8))
     result_df["Batch raw material (g)"] = result_df["Batch quantity (mg)"].map(lambda x: round(float(x) / 1000.0, 8))
     st.dataframe(
         result_df.drop(columns=["Required raw material per serving (mg)", "Batch quantity (mg)"]),
@@ -2045,7 +2094,7 @@ with commercial_calc_tab:
             target_unit = st.selectbox("Target unit", unit_choices, index=unit_choices.index(default_unit), key="crm_calc_unit")
         with c2:
             overage = st.number_input("Overage (%)", min_value=0.0, max_value=500.0, value=0.0, key="crm_calc_overage")
-            batch_units = st.number_input("Number of servings / units", min_value=1, max_value=10000000, value=1000, step=100, key="crm_calc_batch_units")
+            batch_units = st.number_input("Number of dosage units", min_value=1, max_value=10000000, value=1000, step=100, key="crm_calc_batch_units")
         with c3:
             st.metric("Declared potency", f"{potency_value:,.8g} {selected_spec['potency_unit']}")
             st.metric("Nominal assay", f"{float(assay_value):g}%" if pd.notna(assay_value) else "Not specified")
