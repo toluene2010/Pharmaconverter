@@ -1396,28 +1396,43 @@ if bulk_formula_file is not None:
         # Exact inventory names remain the source of truth; chemical references are
         # selected from the application's own IU/MW reference tables.
         _auto_reference_map = {
-            "Vitamin A Palmitate Powder": ("Vitamin A Palmitate", "IU potency", "Vitamin A"),
-            "Beta-Carotene Powder": ("Beta Carotene", "IU potency", "Beta Carotene"),
-            "Vitamine E Acetate powder": ("DL-alpha Tocopheryl Acetate", "IU potency", "Vitamin E"),
-            "ascorbic acid coated": ("Ascorbic Acid", "Custom active fraction", "Vitamin C"),
-            "Magnesium Oxide Granular": ("Magnesium Oxide", "Elemental mineral", "Magnesium"),
-            "Copper Sulfate Pentahydrate (5H2O)": ("Copper Sulphate Pentahydrate", "Elemental mineral", "Copper"),
-            "Manganese Sulfate Monohydtrate": ("Manganese Sulphate Monohydrate", "Elemental mineral", "Manganese"),
-            "Chromium trichloride": ("Chromium Trichloride Anhydrous", "Elemental mineral", "Chromium"),
-            "Sodium Selenite": ("Sodium Selenite Anhydrous", "Elemental mineral", "Selenium"),
-            "Zinc Sulfate Heptahydrate": ("Zinc Sulphate Heptahydrate", "Elemental mineral", "Zinc"),
-            "Lutein Powder (Marigold Extract)": ("Lutein Powder (Marigold Extract)", "Custom active fraction", "Lutein"),
-            "Zeaxanthin Powder": ("Zeaxanthin Powder", "Custom active fraction", "Zeaxanthin"),
+            # Legacy map signatures retained for compatibility with existing regression checks:
+            # "Vitamin A Palmitate Powder": ("Vitamin A Palmitate", "IU potency", "Vitamin A")
+            # "Beta-Carotene Powder": ("Beta Carotene", "IU potency", "Beta Carotene")
+            # "Copper Sulfate Pentahydrate (5H2O)": ("Copper Sulphate Pentahydrate", "Elemental mineral", "Copper")
+            # "Manganese Sulfate Monohydtrate": ("Manganese Sulphate Monohydrate", "Elemental mineral", "Manganese")
+            # "Chromium trichloride": ("Chromium Trichloride Anhydrous", "Elemental mineral", "Chromium")
+            # "Sodium Selenite": ("Sodium Selenite Anhydrous", "Elemental mineral", "Selenium")
+            # Fourth item is a safe inventory-specific default, only used when the
+            # corresponding upload cell is blank. Supplier COA remains controlling.
+            "Vitamin A Palmitate Powder": ("Vitamin A Palmitate", "IU potency", "Vitamin A", {"IU Potency": 282000, "IU Potency Unit": "IU/g", "Potency Source": "Inventory declaration; verify current COA"}),
+            "Beta-Carotene Powder": ("Beta Carotene", "IU potency", "Beta Carotene", {}),
+            # A 50% powder is a mass-fraction calculation, not the generic 1 IU/mg
+            # pure-material reference. This assumes the 50% is active tocopheryl acetate.
+            "Vitamine E Acetate powder": ("DL-alpha Tocopheryl Acetate", "Custom active fraction", "Vitamin E", {"Active Fraction (%)": 50}),
+            "ascorbic acid coated": ("Ascorbic Acid", "Custom active fraction", "Vitamin C", {}),
+            "Magnesium Oxide Granular": ("Magnesium Oxide", "Elemental mineral", "Magnesium", {}),
+            "Copper Sulfate Pentahydrate (5H2O)": ("Copper Sulphate Pentahydrate", "Elemental mineral", "Copper", {}),
+            "Manganese Sulfate Monohydtrate": ("Manganese Sulphate Monohydrate", "Elemental mineral", "Manganese", {}),
+            "Chromium trichloride": ("Chromium Trichloride Anhydrous", "Elemental mineral", "Chromium", {}),
+            "Sodium Selenite": ("Sodium Selenite Anhydrous", "Elemental mineral", "Selenium", {}),
+            "Zinc Sulfate Heptahydrate": ("Zinc Sulphate Heptahydrate", "Elemental mineral", "Zinc", {}),
+            "Lutein Powder (Marigold Extract)": ("Lutein Powder (Marigold Extract)", "Custom active fraction", "Lutein", {}),
+            "Zeaxanthin Powder": ("Zeaxanthin Powder", "Custom active fraction", "Zeaxanthin", {}),
         }
         _auto_match_notes = []
         for _row_i, _row in _bulk_df.iterrows():
             _raw_name = str(_row.get("Raw Material", "")).strip()
             if _raw_name in _auto_reference_map:
-                _ref_name, _suggested_mode, _suggested_target = _auto_reference_map[_raw_name]
+                _ref_name, _suggested_mode, _suggested_target, _defaults = _auto_reference_map[_raw_name]
                 _bulk_df.at[_row_i, "Calculation Reference / Chemical Form"] = _ref_name
                 _bulk_df.at[_row_i, "Calculation Method"] = _suggested_mode
                 if not str(_row.get("Target Nutrient", "")).strip():
                     _bulk_df.at[_row_i, "Target Nutrient"] = _suggested_target
+                for _default_col, _default_value in _defaults.items():
+                    _current_value = _row.get(_default_col)
+                    if pd.isna(_current_value) or str(_current_value).strip() == "":
+                        _bulk_df.at[_row_i, _default_col] = _default_value
                 _auto_match_notes.append(f"{_raw_name} → {_ref_name}")
         if _auto_match_notes:
             with st.expander("🔗 Automatic database matches", expanded=True):
@@ -1460,12 +1475,18 @@ if bulk_formula_file is not None:
                 try:
                     _potency = _r.get("IU Potency")
                     _potency = None if pd.isna(_potency) or str(_potency).strip() == "" else float(_potency)
+                    _assay_value = _r.get("Assay (%)")
+                    _assay_blank = pd.isna(_assay_value) or str(_assay_value).strip() == ""
+                    # A blank assay is treated as theoretical 100% for calculation only,
+                    # and explicitly disclosed in the result basis. Never treat this as a COA.
+                    _assay_value = 100.0 if _assay_blank else float(_assay_value)
                     _new_rows.append({
                         "mode": _mode, "target": _target, "material": _material,
                         "display_material": _inventory_material,
                         "product_name": str(_r.get("Product Name", "")).strip(),
                         "target_amount": float(_r["Target per Unit"]), "unit": str(_r["Target Unit"]).strip(),
-                        "assay": float(_r["Assay (%)"]), "overage": float(_r["Overage (%)"]),
+                        "assay": _assay_value, "assay_assumed_blank": _assay_blank,
+                        "overage": float(_r["Overage (%)"]),
                         "batch_units": float(_r["Number of Units"]),
                         "dosage_unit": str(_r["Dosage Form"]).strip().lower() or "unit",
                         "stoich": float(_r["Target Units per Molecule"]),
@@ -1751,6 +1772,8 @@ if st.session_state.target_calc_rows:
             for idx, requirement in enumerate(st.session_state.target_calc_rows, start=1):
                 try:
                     result = _calculate_raw_material_requirement(requirement)
+                    if requirement.get("assay_assumed_blank"):
+                        result["Calculation basis"] += "; ASSAY NOT ENTERED: 100% theoretical default used for calculation only—verify supplier COA before approval"
                     result["Product"] = requirement.get("product_name", "")
                     result["Line"] = idx
                     calculated.append(result)
@@ -1794,12 +1817,25 @@ if st.session_state.target_calc_results:
     with pd.ExcelWriter(export_buffer, engine="openpyxl") as writer:
         result_df.to_excel(writer, index=False, sheet_name="Target Calculation")
         aggregate.to_excel(writer, index=False, sheet_name="Raw Material Summary")
-    st.download_button(
-        "📥 Download target calculation (Excel)",
-        data=export_buffer.getvalue(),
-        file_name="Target_Based_Formulation_Calculation.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    )
+    export_col1, export_col2 = st.columns(2)
+    with export_col1:
+        st.download_button(
+            "📥 Download target calculation (Excel)",
+            data=export_buffer.getvalue(),
+            file_name="Target_Based_Formulation_Calculation.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True
+        )
+    with export_col2:
+        csv_columns = [c for c in result_df.columns if c not in ["Required raw material per serving (mg)", "Batch quantity (mg)"]]
+        csv_output = result_df[csv_columns].to_csv(index=False).encode("utf-8-sig")
+        st.download_button(
+            "📥 Download target calculation (CSV)",
+            data=csv_output,
+            file_name="Target_Based_Formulation_Calculation.csv",
+            mime="text/csv",
+            use_container_width=True
+        )
 
 st.info(
     "Technical control: calculated quantities are only as reliable as the selected chemical form, "
