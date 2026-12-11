@@ -1512,7 +1512,14 @@ if bulk_formula_file is not None:
 
 st.markdown("---")
 st.markdown("## 🧪 Formulate a tablet, capsule or serving")
-st.caption("Choose an ingredient from your uploaded raw-material database, enter the nutrient target for ONE unit, then enter how many units you want to manufacture. PharmaNutri calculates the ingredient quantity per unit and for the whole batch.")
+st.caption("Enter your nutrient targets per tablet/capsule/serving. Set the production quantity once below; PharmaNutri calculates per-unit and total batch raw-material requirements automatically.")
+production_units_input = st.number_input(
+    "NUMBER OF TABLETS / UNITS TO MANUFACTURE",
+    min_value=1, max_value=10000000, value=50, step=1,
+    key="target_calc_batch_units",
+    help="Enter the number of tablets, capsules, sachets or servings. This one quantity is applied to every ingredient in the formulation."
+)
+st.info(f"Production quantity: **{int(production_units_input):,} units**. All ingredient targets are interpreted as amounts per one unit; batch quantities are calculated automatically.")
 
 with st.expander("📚 View uploaded raw-material database", expanded=False):
     _raw_library_preview = load_raw_material_library()
@@ -1522,7 +1529,7 @@ with st.expander("📚 View uploaded raw-material database", expanded=False):
 with st.expander("How this calculator works", expanded=False):
     st.markdown(
         """
-        **Your workflow:** First enter the target amount per tablet/capsule/serving. Then enter the batch quantity (number of tablets/capsules/servings). The result shows raw material required per unit and total for the batch.
+        **Your workflow:** First enter the target amount per tablet/capsule/serving. Enter the production quantity once in the single quantity box above. That number applies to every ingredient; the result shows raw material required per unit and total for the batch.
 
 **Ingredient library:** The ingredient dropdown is populated from your uploaded raw-material inventory. A declared strength is shown as a guide only; confirm the exact potency and assay from the supplier specification and batch CoA before calculation.
 
@@ -1721,11 +1728,7 @@ overage_input = st.number_input(
     value=0.0, step=0.1, key="target_calc_overage",
     help="Applied to the desired active target before calculating the raw material requirement."
 )
-batch_units_input = st.number_input(
-    f"Number of {dosage_unit_label}s to manufacture", min_value=1, max_value=10000000,
-    value=1000, step=100, key="target_calc_batch_units",
-    help="Calculates both the raw material needed per serving and the total batch quantity."
-)
+batch_units_input = float(production_units_input)
 
 add_disabled = not bool(selected_target) or not bool(material_choice)
 if st.button("➕ Add nutrient/raw material requirement", disabled=add_disabled, key="add_target_calc_row"):
@@ -1759,7 +1762,7 @@ if st.session_state.target_calc_rows:
             "Assay (%)": r["assay"],
             "Overage (%)": r["overage"],
             "Dosage unit": r.get("dosage_unit", "serving"),
-            "Batch quantity": r.get("batch_units", 1),
+            "Batch quantity": int(production_units_input),
             "Method": r["mode"]
         } for r in st.session_state.target_calc_rows
     ])
@@ -1771,6 +1774,8 @@ if st.session_state.target_calc_rows:
             errors = []
             for idx, requirement in enumerate(st.session_state.target_calc_rows, start=1):
                 try:
+                    requirement = dict(requirement)
+                    requirement["batch_units"] = float(production_units_input)
                     result = _calculate_raw_material_requirement(requirement)
                     if requirement.get("assay_assumed_blank"):
                         result["Calculation basis"] += "; ASSAY NOT ENTERED: 100% theoretical default used for calculation only—verify supplier COA before approval"
