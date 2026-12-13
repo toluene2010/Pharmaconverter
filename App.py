@@ -44,6 +44,13 @@ st.markdown("""
 """, unsafe_allow_html=True)
 st.markdown('<h1 class="main-header">💊 PharmaNutri</h1>', unsafe_allow_html=True)
 st.markdown('<p class="sub-header">Simple supplement formulation, per-tablet calculations and batch material planning.</p>', unsafe_allow_html=True)
+st.markdown(
+    '<div style="text-align:center;margin:0 0 18px 0">'
+    '<a href="#nutrient-library" style="display:inline-block;padding:9px 16px;'
+    'background:#1f4e78;color:white;border-radius:7px;text-decoration:none;font-weight:600">'
+    '📚 Open Nutrient & Ingredient Library</a></div>',
+    unsafe_allow_html=True
+)
 
 def parse_chemical_formula(formula):
     """Parse elemental counts from formulas, including nested groups and hydrates.
@@ -2104,8 +2111,14 @@ NUTRIENT_COLUMNS = ["Nutrient name", "Category", "Alternative names / synonyms",
 def get_google_sheets_config():
     try:
         secrets = st.secrets
-        return (str(secrets.get("PHARMANUTRI_SHEETS_WEBAPP_URL", "")).strip(),
-                str(secrets.get("PHARMANUTRI_SHEETS_TOKEN", "")).strip())
+        # Accept both the current app-specific names and the earlier setup
+        # names already supplied in the user's Streamlit Cloud instructions.
+        url = (secrets.get("PHARMANUTRI_SHEETS_WEBAPP_URL", "")
+               or secrets.get("GOOGLE_SHEETS_WEB_APP_URL", "")
+               or secrets.get("GOOGLE_SHEETS_WEBAPP_URL", ""))
+        token = (secrets.get("PHARMANUTRI_SHEETS_TOKEN", "")
+                 or secrets.get("PHARMANUTRI_API_TOKEN", ""))
+        return (str(url).strip(), str(token).strip())
     except Exception:
         return (os.environ.get("PHARMANUTRI_SHEETS_WEBAPP_URL", "").strip(),
                 os.environ.get("PHARMANUTRI_SHEETS_TOKEN", "").strip())
@@ -2198,7 +2211,8 @@ def nutrient_db_add(record):
         raise ValueError(f"'{name}' already exists in the ingredient library.")
     nutrient_db_save(pd.concat([current, pd.DataFrame([record])], ignore_index=True))
 
-with st.expander("📚 Nutrient and ingredient library — persistent database", expanded=False):
+st.markdown('<div id="nutrient-library"></div>', unsafe_allow_html=True)
+with st.expander("📚 Nutrient and ingredient library — persistent database", expanded=True):
     st.caption("Add vitamins, minerals, botanicals, extracts, amino acids, fatty acids, enzymes, probiotics and custom ingredients. New records are saved to your Google Sheet when cloud storage is configured.")
     if GOOGLE_SHEETS_ENABLED:
         st.success("Google Sheets cloud storage is connected. Ingredient records are stored in your Google account and remain separate from GitHub code deployments.")
