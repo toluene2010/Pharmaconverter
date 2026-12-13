@@ -37,3 +37,17 @@ Open the app and use the prominent **Open Nutrient & Ingredient Library** link n
 ## Scope and data safety
 
 The current bridge stores only the Nutrient Library fields listed in the code. It does not yet store COA history, raw-material master records, formula revisions, batch records, or approvals. The `save` action replaces the entire NutrientLibrary sheet contents with the submitted library. Keep a backup before bulk editing. Do not use it as a store for unrelated sheets.
+
+
+## Important: redeploy the Apps Script after updating the bridge
+
+The bridge must return raw JSON using `ContentService` (not `HtmlService`). If the app reports `Expecting value: line 1 column 1`, it received an empty or non-JSON response instead of the expected JSON object.
+
+1. Open the Google Sheet linked to this app, then **Extensions → Apps Script**.
+2. Replace the existing script with the updated `GoogleSheetsBridge.gs` from this project and save. Keep the existing `PHARMANUTRI_API_TOKEN` Script Property unchanged.
+3. Select **Deploy → Manage deployments**. Edit the existing Web App deployment (pencil icon), choose **New version**, and deploy.
+4. Keep **Execute as: Me** and **Who has access: Anyone** (if your Google Workspace policy permits it).
+5. Confirm the Streamlit Secret URL is the deployed Web App URL ending in `/exec`, not the Apps Script editor URL or a `/dev` test URL. Do not share the token.
+6. Reload the Streamlit app and try saving one test ingredient.
+
+The app now reports a short response preview if Google returns an HTML sign-in/error page, which helps distinguish a deployment/access problem from a storage error.

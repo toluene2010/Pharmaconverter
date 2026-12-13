@@ -2138,9 +2138,24 @@ def google_sheets_request(action, records=None):
                                 headers={"Content-Type": "application/json"}, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=25) as response:
-            result = json.loads(response.read().decode("utf-8"))
+            raw_body = response.read().decode("utf-8-sig", errors="replace").strip()
+            content_type = response.headers.get("Content-Type", "unknown")
+        if not raw_body:
+            raise RuntimeError(f"Google Apps Script returned an empty response (Content-Type: {content_type}). Check that the Web App deployment is active and access is set to Anyone.")
+        try:
+            result = json.loads(raw_body)
+        except json.JSONDecodeError as parse_error:
+            preview = " ".join(raw_body[:350].split())
+            raise RuntimeError(
+                "Google Apps Script did not return JSON. "
+                f"Content-Type: {content_type}. Response begins: {preview!r}. "
+                "This often means the Web App URL redirected to a Google sign-in/error page, "
+                "or the old Apps Script deployment is still active."
+            ) from parse_error
     except Exception as exc:
         raise RuntimeError(f"Google Sheets request failed: {exc}") from exc
+    if not isinstance(result, dict):
+        raise RuntimeError("Google Sheets returned an unexpected response format; expected a JSON object.")
     if not result.get("ok"):
         raise RuntimeError(result.get("error", "Google Sheets returned an unknown error."))
     return result
