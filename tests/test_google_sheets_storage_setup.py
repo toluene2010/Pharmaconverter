@@ -8,8 +8,10 @@ class GoogleSheetsStorageSetupTests(unittest.TestCase):
         app = (ROOT / 'App.py').read_text(encoding='utf-8')
         self.assertIn('PHARMANUTRI_SHEETS_WEBAPP_URL', app)
         self.assertIn('PHARMANUTRI_SHEETS_TOKEN', app)
-        self.assertIn('google_sheets_request("list")', app)
-        self.assertIn('google_sheets_request("save", records)', app)
+        self.assertIn('google_sheets_request("list", sheet=tab)', app)
+        self.assertIn('Initialize empty Google Sheets tabs from GitHub templates', app)
+        self.assertIn('RawMaterialLibrary', app)
+        self.assertIn('google_sheets_request("replace", sheet="NutrientLibrary", records=records)', app)
 
     def test_apps_script_and_setup_guide_exist(self):
         self.assertTrue((ROOT / 'GoogleSheetsBridge.gs').exists())

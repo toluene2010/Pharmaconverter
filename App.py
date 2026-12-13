@@ -155,14 +155,67 @@ def collapse_ws(text):
     return re.sub(r"\s+", "", str(text))
 
 # ==========================================
+# GOOGLE SHEETS DATABASE CONNECTION
+# ==========================================
+SHEET_TAB_BY_FILE = {
+    "mw_reference.csv": "MWReference",
+    "iu_reference.csv": "IUReference",
+    "ate_reference.csv": "ATEReference",
+    "nrv_reference.csv": "NRVDatabase",
+    "base_mw_reference.csv": "BaseMWReference",
+    "detection_rules.csv": "DetectionRules",
+    "raw_material_library.csv": "RawMaterialLibrary",
+    "nutrient_library.csv": "NutrientLibrary",
+}
+
+def get_google_sheets_config():
+    try:
+        secrets = st.secrets
+        url = (secrets.get("PHARMANUTRI_SHEETS_WEBAPP_URL", "") or secrets.get("GOOGLE_SHEETS_WEB_APP_URL", "") or secrets.get("GOOGLE_SHEETS_WEBAPP_URL", ""))
+        token = (secrets.get("PHARMANUTRI_SHEETS_TOKEN", "") or secrets.get("PHARMANUTRI_API_TOKEN", ""))
+        return str(url).strip(), str(token).strip()
+    except Exception:
+        return os.environ.get("PHARMANUTRI_SHEETS_WEBAPP_URL", "").strip(), os.environ.get("PHARMANUTRI_SHEETS_TOKEN", "").strip()
+
+SHEETS_WEBAPP_URL, SHEETS_TOKEN = get_google_sheets_config()
+GOOGLE_SHEETS_ENABLED = bool(SHEETS_WEBAPP_URL and SHEETS_TOKEN)
+
+def google_sheets_request(action, sheet="", records=None, sheets=None):
+    if not GOOGLE_SHEETS_ENABLED:
+        raise RuntimeError("Google Sheets is not configured. Add the Web App URL and token to Streamlit Secrets.")
+    payload = {"token": SHEETS_TOKEN, "action": action}
+    if sheet: payload["sheet"] = sheet
+    if records is not None: payload["records"] = records
+    if sheets is not None: payload["sheets"] = sheets
+    req = urllib.request.Request(SHEETS_WEBAPP_URL, data=json.dumps(payload).encode("utf-8"), headers={"Content-Type":"application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=35) as response:
+            raw = response.read().decode("utf-8-sig", errors="replace").strip()
+        result = json.loads(raw)
+    except Exception as exc:
+        raise RuntimeError(f"Google Sheets request failed: {exc}") from exc
+    if not isinstance(result, dict) or not result.get("ok"):
+        raise RuntimeError(result.get("error", "Unexpected Google Sheets response.") if isinstance(result, dict) else "Unexpected Google Sheets response.")
+    return result
+
+# ==========================================
 # CSV LOADERS
 # ==========================================
 @st.cache_data(ttl=60)
 def load_csv(path, columns):
+    tab = SHEET_TAB_BY_FILE.get(Path(path).name, "")
+    if GOOGLE_SHEETS_ENABLED and tab:
+        try:
+            result = google_sheets_request("list", sheet=tab)
+            if result.get("records"):
+                return pd.DataFrame(result["records"]).reindex(columns=columns).fillna("")
+        except Exception:
+            # Keep calculation available from the bundled, version-controlled seed file.
+            pass
     if not path.exists():
         return pd.DataFrame(columns=columns)
     try:
-        return pd.read_csv(path)
+        return pd.read_csv(path).fillna("")
     except Exception:
         return pd.DataFrame(columns=columns)
 
@@ -200,11 +253,21 @@ def load_base_mw_reference():
 
 @st.cache_data(ttl=60)
 def load_raw_material_library():
-    """Load the user's uploaded raw-material inventory as a selectable library."""
-    if not RAW_MATERIAL_FILE.exists():
-        return pd.DataFrame(columns=["Material_Name", "Latin_Name", "Declared_Strength", "Declared_Active_or_Marker", "Marker_Strength", "Source", "Verification_Status"])
-    try:
+    """Load the raw-material master from Google Sheets, falling back to the GitHub seed."""
+    if GOOGLE_SHEETS_ENABLED:
+        try:
+            cloud = google_sheets_request("list", sheet="RawMaterialLibrary").get("records", [])
+            if cloud:
+                df = pd.DataFrame(cloud).fillna("")
+            else:
+                df = pd.read_csv(RAW_MATERIAL_FILE).fillna("") if RAW_MATERIAL_FILE.exists() else pd.DataFrame()
+        except Exception:
+            df = pd.read_csv(RAW_MATERIAL_FILE).fillna("") if RAW_MATERIAL_FILE.exists() else pd.DataFrame()
+    elif RAW_MATERIAL_FILE.exists():
         df = pd.read_csv(RAW_MATERIAL_FILE).fillna("")
+    else:
+        df = pd.DataFrame()
+    try:
         if "Material_Name" in df.columns:
             df = df[df["Material_Name"].astype(str).str.strip().ne("")]
             df = df.drop_duplicates(subset=["Material_Name"], keep="first")
@@ -1634,10 +1697,26 @@ if bulk_formula_file is not None:
 st.markdown("---")
 st.markdown("## 🧪 Formulate a tablet, capsule or serving")
 st.caption("Enter the nutrient amount needed in ONE tablet/capsule/serving. Enter the total number to manufacture once. PharmaNutri will show you the TOTAL raw material to weigh for the whole batch.")
-with st.expander("📚 View uploaded raw-material database", expanded=False):
+with st.expander("📚 Raw-material master — Google Sheets database", expanded=False):
     _raw_library_preview = load_raw_material_library()
-    st.caption(f"{len(_raw_library_preview)} ingredients imported from your uploaded inventory. Strengths and markers are shown as supplied and require specification/CoA verification.")
-    st.dataframe(_raw_library_preview, use_container_width=True, hide_index=True)
+    st.caption(f"{len(_raw_library_preview)} raw-material records. Source-declared strengths are not verified CoA potency values.")
+    _raw_library_edited = st.data_editor(_raw_library_preview, use_container_width=True, hide_index=True, num_rows="dynamic", key="raw_material_master_editor")
+    if GOOGLE_SHEETS_ENABLED and st.button("💾 Save raw-material master to Google Sheets", key="save_raw_material_master"):
+        try:
+            _records = _raw_library_edited.fillna("").astype(str).to_dict(orient="records")
+            _names = [str(r.get("Material_Name", "")).strip().casefold() for r in _records]
+            if any(not n for n in _names):
+                raise ValueError("Every raw material must have a Material_Name.")
+            if len(_names) != len(set(_names)):
+                raise ValueError("Duplicate raw material names are not allowed.")
+            google_sheets_request("replace", sheet="RawMaterialLibrary", records=_records)
+            st.cache_data.clear()
+            st.success("Raw-material master saved to Google Sheets.")
+            st.rerun()
+        except Exception as exc:
+            st.error(f"Could not save raw-material master: {exc}")
+    elif not GOOGLE_SHEETS_ENABLED:
+        st.info("Connect Google Sheets to save edits permanently. The GitHub CSV remains the local reference copy.")
 
 with st.expander("How this calculator works", expanded=False):
     st.markdown(
@@ -2106,64 +2185,13 @@ NUTRIENT_LIBRARY_FILE = DATA_DIR / "nutrient_library.csv"
 NUTRIENT_DB_FILE = DATA_DIR / "pharmanutri_library.db"
 NUTRIENT_COLUMNS = ["Nutrient name", "Category", "Alternative names / synonyms", "Preferred label unit", "NRV lookup name", "NRV available in current EU reference"]
 
-# Google Sheets is the cloud store. A Google Apps Script web app acts as a small
-# authenticated API, avoiding paid database hosting and service-account setup.
-def get_google_sheets_config():
-    try:
-        secrets = st.secrets
-        # Accept both the current app-specific names and the earlier setup
-        # names already supplied in the user's Streamlit Cloud instructions.
-        url = (secrets.get("PHARMANUTRI_SHEETS_WEBAPP_URL", "")
-               or secrets.get("GOOGLE_SHEETS_WEB_APP_URL", "")
-               or secrets.get("GOOGLE_SHEETS_WEBAPP_URL", ""))
-        token = (secrets.get("PHARMANUTRI_SHEETS_TOKEN", "")
-                 or secrets.get("PHARMANUTRI_API_TOKEN", ""))
-        return (str(url).strip(), str(token).strip())
-    except Exception:
-        return (os.environ.get("PHARMANUTRI_SHEETS_WEBAPP_URL", "").strip(),
-                os.environ.get("PHARMANUTRI_SHEETS_TOKEN", "").strip())
-
-SHEETS_WEBAPP_URL, SHEETS_TOKEN = get_google_sheets_config()
-GOOGLE_SHEETS_ENABLED = bool(SHEETS_WEBAPP_URL and SHEETS_TOKEN)
+# Google Sheets connection is configured near the CSV loaders and shared by all modules.
 NUTRIENT_DB_BACKEND = "Google Sheets (cloud database)" if GOOGLE_SHEETS_ENABLED else "SQLite (local fallback)"
-
-
-def google_sheets_request(action, records=None):
-    if not GOOGLE_SHEETS_ENABLED:
-        raise RuntimeError("Google Sheets is not configured. Add the web app URL and token to Streamlit Secrets.")
-    payload = {"token": SHEETS_TOKEN, "action": action}
-    if records is not None:
-        payload["records"] = records
-    req = urllib.request.Request(SHEETS_WEBAPP_URL, data=json.dumps(payload).encode("utf-8"),
-                                headers={"Content-Type": "application/json"}, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=25) as response:
-            raw_body = response.read().decode("utf-8-sig", errors="replace").strip()
-            content_type = response.headers.get("Content-Type", "unknown")
-        if not raw_body:
-            raise RuntimeError(f"Google Apps Script returned an empty response (Content-Type: {content_type}). Check that the Web App deployment is active and access is set to Anyone.")
-        try:
-            result = json.loads(raw_body)
-        except json.JSONDecodeError as parse_error:
-            preview = " ".join(raw_body[:350].split())
-            raise RuntimeError(
-                "Google Apps Script did not return JSON. "
-                f"Content-Type: {content_type}. Response begins: {preview!r}. "
-                "This often means the Web App URL redirected to a Google sign-in/error page, "
-                "or the old Apps Script deployment is still active."
-            ) from parse_error
-    except Exception as exc:
-        raise RuntimeError(f"Google Sheets request failed: {exc}") from exc
-    if not isinstance(result, dict):
-        raise RuntimeError("Google Sheets returned an unexpected response format; expected a JSON object.")
-    if not result.get("ok"):
-        raise RuntimeError(result.get("error", "Google Sheets returned an unknown error."))
-    return result
 
 
 def nutrient_db_load():
     if GOOGLE_SHEETS_ENABLED:
-        result = google_sheets_request("list")
+        result = google_sheets_request("list", sheet="NutrientLibrary")
         rows = result.get("records", [])
         return pd.DataFrame(rows, columns=NUTRIENT_COLUMNS).fillna("")
     DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -2203,7 +2231,7 @@ def nutrient_db_save(frame):
     if len(names) != len(set(names)):
         raise ValueError("Duplicate ingredient names detected. Keep each nutrient name unique.")
     if GOOGLE_SHEETS_ENABLED:
-        google_sheets_request("save", records)
+        google_sheets_request("replace", sheet="NutrientLibrary", records=records)
         return
     conn = sqlite3.connect(NUTRIENT_DB_FILE)
     try:
@@ -2225,6 +2253,26 @@ def nutrient_db_add(record):
     if name.casefold() in current["Nutrient name"].astype(str).str.casefold().tolist():
         raise ValueError(f"'{name}' already exists in the ingredient library.")
     nutrient_db_save(pd.concat([current, pd.DataFrame([record])], ignore_index=True))
+
+st.markdown("### ☁️ Google Sheets database setup")
+if GOOGLE_SHEETS_ENABLED:
+    st.caption("Connected database: reference libraries can be read from Google Sheets. The GitHub CSV files remain the version-controlled recovery copies.")
+    if st.button("Initialize empty Google Sheets tabs from GitHub templates", key="seed_all_sheets"):
+        seed_map = {}
+        for filename, tab in SHEET_TAB_BY_FILE.items():
+            source = DATA_DIR / filename
+            if source.exists():
+                frame = pd.read_csv(source).fillna("")
+                seed_map[tab] = frame.to_dict(orient="records")
+        try:
+            result = google_sheets_request("seed", sheets=seed_map)
+            st.success("Template initialization completed. Existing non-empty tabs were preserved. " + str(result.get("seeded", {})))
+            st.cache_data.clear()
+            st.rerun()
+        except Exception as exc:
+            st.error(f"Could not initialize Google Sheets templates: {exc}")
+else:
+    st.warning("Google Sheets is not configured. The application is currently using its bundled GitHub CSV reference files and local SQLite for the nutrient library.")
 
 st.markdown('<div id="nutrient-library"></div>', unsafe_allow_html=True)
 with st.expander("📚 Nutrient and ingredient library — persistent database", expanded=True):
