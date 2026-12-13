@@ -1435,15 +1435,24 @@ def _calculate_raw_material_requirement(item):
                              else "Vitamin E equivalent (IU)")
                 vitamin_e_equivalents["Selected Vitamin E equivalent"] = vitamin_e_equivalents.get(preferred, "See available equivalents")
                 vitamin_e_equivalents["Selected Vitamin E standard"] = ve_mode
+        # The selected raw material is authoritative for nutrient identity.
+        # This prevents a stale custom-target text field (e.g. Vitamin A) from
+        # misclassifying a tocopheryl acetate row as Vitamin A.
+        resolved_nutrient_target = "Vitamin E" if is_vitamin_e(item["material"]) else item["target"]
         return {
             **vitamin_e_equivalents,
-            "Nutrient target": item["target"],
+            "Nutrient target": resolved_nutrient_target,
             "Raw material": item.get("display_material", item["material"]),
             "Target amount": vitamin_e_target_description or f"{target_amount:g} {unit}",
             "Vitamin E target basis": vitamin_e_basis if is_vitamin_e(item["material"]) else None,
             "Target amount numeric": target_amount,
             "Target unit": unit,
-            "NRV %": calculate_nrv(item["target"], target_mg) if unit in ("µg", "mcg", "mg", "g") else None,
+            "NRV %": calculate_nrv(
+                resolved_nutrient_target,
+                (float(target_amount) * (0.001 if unit in ("µg", "mcg") else 1000.0 if unit == "g" else 1.0))
+                if is_vitamin_e(item["material"]) and vitamin_e_basis == "mg α-TE"
+                else target_mg
+            ) if unit in ("µg", "mcg", "mg", "g") else None,
             "Active fraction": f"{fraction * 100:.4g}%",
             "Assay": "Not reapplied (final potency)" if potency_basis in (
                 "Actual active content (% w/w) — final potency",
@@ -1887,7 +1896,7 @@ if vitamin_e_material_selected:
         "Express your Vitamin E target as",
         ["Mass of selected Vitamin E form", "mg α-TE", "IU"],
         key="target_calc_vitamin_e_basis",
-        help="Choose the unit used by your product specification. PharmaNutri converts it to the selected chemical form using its form-specific reference. The selected global Vitamin E reporting standard remains a display preference."
+        help="For an α-TE claim, enter the declared mg α-TE per tablet. The app converts this to the selected chemical form, then applies the raw-material active fraction and any explicitly selected relative assay. A 50% powder declaration must be confirmed as compound content or α-TE potency before use."
     )
 with form_col3:
     target_amount_input = st.number_input(
@@ -1956,7 +1965,7 @@ add_disabled = not bool(selected_target) or not bool(material_choice)
 if st.button("➕ Add nutrient/raw material requirement", disabled=add_disabled, key="add_target_calc_row"):
     st.session_state.target_calc_rows.append({
         "mode": calc_mode,
-        "target": selected_target,
+        "target": "Vitamin E" if vitamin_e_material_selected else selected_target,
         "material": material_choice,
         "target_amount": float(target_amount_input),
         "unit": target_unit_input,
@@ -2350,9 +2359,20 @@ else:
     }
     label_records = []
     for item in st.session_state.target_calc_rows:
-        nutrient = str(item.get("target", "Nutrient"))
+        material = str(item.get("material", ""))
+        is_ve_row = is_vitamin_e(material)
+        nutrient = "Vitamin E" if is_ve_row else str(item.get("target", "Nutrient"))
         unit = str(item.get("unit", "mg"))
         amount = float(item.get("target_amount", 0) or 0) * int(label_serving_count)
+        ve_basis = item.get("vitamin_e_target_basis", "") if is_ve_row else ""
+        if is_ve_row and ve_basis == "mg α-TE":
+            # Consumer label amount is the declared alpha-tocopherol equivalent,
+            # not the mass of acetate compound or commercial premix weighed.
+            unit = "mg α-TE" if unit in ("mg", "g") else "µg α-TE"
+            if item.get("unit") == "g":
+                amount *= 1000.0
+            elif item.get("unit") in ("µg", "mcg"):
+                amount /= 1.0
         # IU targets remain IU; mass targets retain their entered unit. Conversion is not guessed.
         nrv_key = aliases.get(nutrient.lower(), nutrient.lower())
         ref = nrv_lookup.get(nrv_key)
@@ -2360,15 +2380,31 @@ else:
         # Only calculate NRV when the nutrient amount is in the same unit as the reference.
         comparable = (nrv_value is not None and unit.strip().lower() == nrv_unit.strip().lower())
         nrv_pct = round(amount / float(nrv_value) * 100, 1) if comparable and float(nrv_value) > 0 else None
+        # Show an IU equivalent only where the app has a form-specific
+        # reference or the declared target is already IU. This is a reference
+        # equivalent, not a claim of finished-product assay.
+        equivalent_iu = None
+        if unit == "IU":
+            equivalent_iu = None  # IU is already the declared label unit.
+        elif is_ve_row and ve_basis == "mg α-TE":
+            iu_per_mg_form, _ = lookup_iu_from_reference(material)
+            ate_per_mg_form, _ = lookup_ate_from_reference(material)
+            if iu_per_mg_form and ate_per_mg_form and float(ate_per_mg_form) > 0:
+                amount_mg_ate = amount / 1000.0 if unit.startswith("µg") else amount
+                equivalent_iu = amount_mg_ate / float(ate_per_mg_form) * float(iu_per_mg_form)
         label_records.append({
             "Nutrient / ingredient": nutrient,
             "Average amount": amount,
             "Unit": unit,
+            "Equivalent activity (IU)": round(equivalent_iu, 6) if equivalent_iu is not None else None,
             "% NRV": nrv_pct,
             "NRV reference value": float(nrv_value) if nrv_value is not None else None,
             "NRV unit": nrv_unit,
             "Display on label": True,
-            "Reference / notes": nrv_source if nrv_source else "No matched NRV — verify or leave blank"
+            "Reference / notes": (
+                (f"Vitamin E declared on α-TE basis; source raw material: {material}. " if is_ve_row and ve_basis == "mg α-TE" else "")
+                + (nrv_source if nrv_source else "No matched NRV — verify or leave blank")
+            )
         })
     label_base = pd.DataFrame(label_records)
     st.markdown("### Edit label content")
@@ -2402,6 +2438,7 @@ else:
     preview = pd.DataFrame({
         "Nutritional Information": display_df["Nutrient / ingredient"],
         f"Average per {label_serving_count} {label_serving_unit}{'s' if label_serving_count != 1 and label_serving_unit in ['tablet','capsule','softgel','sachet'] else ''}": display_df.apply(lambda r: f"{float(r['Average amount']):g} {r['Unit']}", axis=1),
+        "Equivalent activity (IU)": display_df["Equivalent activity (IU)"].apply(lambda x: f"{float(x):g} IU" if pd.notna(x) else "—"),
         "% NRV*": display_df["% NRV"].apply(lambda x: f"{float(x):g}" if pd.notna(x) else "—")
     })
     st.dataframe(preview, use_container_width=True, hide_index=True)
@@ -2423,11 +2460,12 @@ else:
     label_styles = getSampleStyleSheet()
     label_story = [Paragraph("NUTRITIONAL INFORMATION", label_styles["Title"]), Spacer(1, 5),
                    Paragraph(f"{label_product_name or 'Product'} — Average per {label_serving_count} {label_serving_unit}", label_styles["Normal"]), Spacer(1, 10)]
-    pdf_data = [["Nutritional Information", "Average amount", "% NRV*"]]
+    pdf_data = [["Nutritional Information", "Average amount", "Equivalent activity", "% NRV*"]]
     for _, rr in display_df.iterrows():
         pct = "—" if pd.isna(rr.get("% NRV")) else f"{float(rr['% NRV']):g}"
-        pdf_data.append([Paragraph(str(rr["Nutrient / ingredient"]), label_styles["BodyText"]), f"{float(rr['Average amount']):g} {rr['Unit']}", pct])
-    label_table = Table(pdf_data, colWidths=[85*mm, 55*mm, 30*mm], repeatRows=1, hAlign="LEFT")
+        eq_iu = "—" if pd.isna(rr.get("Equivalent activity (IU)")) else f"{float(rr['Equivalent activity (IU)']):g} IU"
+        pdf_data.append([Paragraph(str(rr["Nutrient / ingredient"]), label_styles["BodyText"]), f"{float(rr['Average amount']):g} {rr['Unit']}", eq_iu, pct])
+    label_table = Table(pdf_data, colWidths=[62*mm, 42*mm, 42*mm, 24*mm], repeatRows=1, hAlign="LEFT")
     label_table.setStyle(TableStyle([
         ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#1f4e78")), ("TEXTCOLOR", (0,0), (-1,0), colors.white),
         ("GRID", (0,0), (-1,-1), .4, colors.grey), ("VALIGN", (0,0), (-1,-1), "MIDDLE"),

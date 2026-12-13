@@ -26,8 +26,16 @@ class PotencyBasisAndReportTests(unittest.TestCase):
         self.assertIn('key="download_controlled_formulation_excel"', SRC)
         self.assertIn('key="download_controlled_formulation_pdf"', SRC)
 
-    def test_nrv_is_linked_to_mass_based_target(self):
-        self.assertIn('"NRV %": calculate_nrv(item["target"], target_mg)', SRC)
+    def test_nrv_uses_resolved_nutrient_and_alpha_te_target(self):
+        self.assertIn('resolved_nutrient_target = "Vitamin E" if is_vitamin_e(item["material"]) else item["target"]', SRC)
+        self.assertIn('if is_vitamin_e(item["material"]) and vitamin_e_basis == "mg α-TE"', SRC)
+
+    def test_vitamin_e_material_overrides_stale_custom_target(self):
+        self.assertIn('"target": "Vitamin E" if vitamin_e_material_selected else selected_target', SRC)
+
+    def test_label_generator_uses_alpha_te_not_raw_powder_mass(self):
+        self.assertIn('if is_ve_row and ve_basis == "mg α-TE":', SRC)
+        self.assertIn('unit = "mg α-TE" if unit in ("mg", "g") else "µg α-TE"', SRC)
 
 
 if __name__ == "__main__":
