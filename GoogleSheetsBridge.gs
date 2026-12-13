@@ -7,6 +7,7 @@
  *   list   {sheet}                 -> read records from one tab
  *   replace {sheet, records}       -> replace one tab (used for the editable NutrientLibrary)
  *   seed   {sheets:{tab:[rows]}}   -> initialize EMPTY tabs only; never overwrites existing data
+ *   merge  {sheets:{tab:[rows]}}   -> merge source records by first-column key; preserve extra rows/columns
  */
 const MAX_ROWS_PER_TAB = 10000;
 const PROTECTED_TABS = ['NutrientLibrary'];
@@ -42,6 +43,66 @@ function doPost(e) {
       const result = writeRecords_(getSheet_(tab), body.records);
       SpreadsheetApp.flush();
       return output_({ok:true, sheet:tab, saved:result});
+    }
+
+    if (action === 'merge') {
+      if (!body.sheets || typeof body.sheets !== 'object' || Array.isArray(body.sheets)) throw new Error('Sheets object is required.');
+      const mergeAllowed = ['NutrientLibrary','RawMaterialLibrary','MWReference','IUReference','ATEReference','NRVDatabase','BaseMWReference','DetectionRules','PortfolioProductMaster','PortfolioFormulaSourceLines'];
+      lock.waitLock(20000);
+      const merged = {}, inserted = {};
+      Object.keys(body.sheets).forEach(tabName => {
+        const tab = safeTabName_(tabName);
+        if (mergeAllowed.indexOf(tab) === -1) throw new Error('Merge is not permitted for tab: ' + tab);
+        const incoming = body.sheets[tab];
+        if (!Array.isArray(incoming)) throw new Error('Each tab must contain an array of records: ' + tab);
+        if (incoming.length > MAX_ROWS_PER_TAB) throw new Error('Too many records for ' + tab);
+        if (!incoming.length) return;
+        const sheet = getSheet_(tab);
+        const current = sheet.getDataRange().getValues();
+        const oldHeaders = current.length ? current[0].map(v => String(v)) : [];
+        const incomingHeaders = Object.keys(incoming[0]);
+        if (!incomingHeaders.length) throw new Error('Records must have headers: ' + tab);
+        const keyHeader = incomingHeaders[0];
+        const headers = oldHeaders.slice();
+        incomingHeaders.forEach(h => { if (headers.indexOf(h) === -1) headers.push(h); });
+        const rows = current.length > 1 ? current.slice(1).filter(row => row.some(v => String(v == null ? '' : v).trim() !== '')) : [];
+        const keyIndex = headers.indexOf(keyHeader);
+        const rowByKey = {};
+        rows.forEach((row, i) => {
+          while (row.length < headers.length) row.push('');
+          const key = String(row[keyIndex] == null ? '' : row[keyIndex]).trim();
+          if (key) rowByKey[key] = i;
+        });
+        let addCount = 0, updateCount = 0;
+        incoming.forEach((record, i) => {
+          const key = String(record[keyHeader] == null ? '' : record[keyHeader]).trim();
+          if (!key) throw new Error('Blank merge key in ' + tab + ' record ' + (i + 1));
+          let row;
+          if (Object.prototype.hasOwnProperty.call(rowByKey, key)) {
+            row = rows[rowByKey[key]]; updateCount++;
+          } else {
+            row = new Array(headers.length).fill('');
+            row[keyIndex] = key;
+            rowByKey[key] = rows.length;
+            rows.push(row); addCount++;
+          }
+          incomingHeaders.forEach(h => {
+            const value = record[h] == null ? '' : String(record[h]);
+            if (value !== '') row[headers.indexOf(h)] = safeCell_(value);
+          });
+        });
+        if (rows.length > MAX_ROWS_PER_TAB) throw new Error('Merged row limit exceeded for ' + tab);
+        sheet.clearContents();
+        sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+        if (rows.length) sheet.getRange(2, 1, rows.length, headers.length).setValues(rows.map(row => {
+          while (row.length < headers.length) row.push('');
+          return row;
+        }));
+        sheet.setFrozenRows(1);
+        merged[tab] = updateCount; inserted[tab] = addCount;
+      });
+      SpreadsheetApp.flush();
+      return output_({ok:true, merged:merged, inserted:inserted});
     }
 
     if (action === 'seed') {

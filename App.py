@@ -166,6 +166,12 @@ SHEET_TAB_BY_FILE = {
     "detection_rules.csv": "DetectionRules",
     "raw_material_library.csv": "RawMaterialLibrary",
     "nutrient_library.csv": "NutrientLibrary",
+    "portfolio_product_master.csv": "PortfolioProductMaster",
+    "portfolio_formula_source_lines.csv": "PortfolioFormulaSourceLines",
+    "unit_conversion_reference.csv": "UnitConversionReference",
+    "vitamin_conversion_reference.csv": "VitaminConversionReference",
+    "mineral_salt_conversion_reference.csv": "MineralSaltConversionReference",
+    "botanical_marker_reference.csv": "BotanicalMarkerReference",
 }
 
 def get_google_sheets_config():
@@ -504,6 +510,8 @@ def lookup_factor_from_reference(material_name, ref_df, value_col, name_col="Com
     if ref_df.empty:
         return None, None
     name_full = str(material_name).strip()
+    # Preserve the user's inventory spelling while resolving its known typo alias.
+    name_full = re.sub(r"\bvitamine\s+e\b", "Vitamin E", name_full, flags=re.IGNORECASE)
     inner = extract_inner_compound(name_full)
     candidates = set()
     for c in [name_full, inner, clean_material_name(name_full), clean_material_name(inner)]:
@@ -524,7 +532,7 @@ def lookup_ate_from_reference(material_name):
     return lookup_factor_from_reference(material_name, load_ate_reference(), "ATE_Per_Mg")
 
 def is_vitamin_e(material_name):
-    name = normalize_spelling(str(material_name))
+    name = normalize_spelling(str(material_name)).replace("vitamine e", "vitamin e")
     return any(k in name for k in ["tocopherol", "tocopheryl", "vitamin e"])
 
 def lookup_base_mw(base_name):
@@ -983,9 +991,9 @@ if st.button("🚀 Convert All Materials", type="primary", use_container_width=T
 
                     # ELEMENTAL
                     if target in ["Fe","Zn","Mg","Ca","Cu","Mn","Cr","Mo","Se","I","K","Na","B","Si","V","Ni"]:
-                        # Direct-assay premixes are not pure salts: Conc (%) is the
-                        # declared elemental nutrient potency (e.g. 0.48% Mo), so
-                        # do not apply a molecular-weight conversion a second time.
+                        # Direct-assay premixes must be explicitly identified and verified.
+                        # The legacy sodium molybdate premix is now blocked because its form
+                        # and salt-versus-elemental strength basis are unresolved.
                         material_key = normalize_spelling(material)
                         is_molybdenum_premix = (target == "Mo" and material_key in {
                             "sodium molybdate premix", "sodium molybdate 0.5% mo",
@@ -994,14 +1002,11 @@ if st.button("🚀 Convert All Materials", type="primary", use_container_width=T
                         })
                         atomic_w, el_name = get_element_data(target)
                         if is_molybdenum_premix:
-                            converted_mg = qty * (conc / 100.0) * (1 + overage / 100.0)
-                            conv_str, conv_unit = format_converted_amount(converted_mg)
-                            nrv_pct = calculate_nrv(el_name, converted_mg)
                             results.append({
                                 "Material": material, "Target": target, "Product Name": el_name,
-                                "Active Amount": active_str, "Converted Amount": conv_str,
-                                "Unit": f"{conv_unit} {el_name}", "NRV %": format_pct(nrv_pct),
-                                "Status": f"✅ Direct elemental assay: {conc:g}% Mo (premix/CoA basis); no molecular-weight conversion applied"
+                                "Active Amount": active_str, "Converted Amount": "BLOCKED",
+                                "Unit": "-", "NRV %": "N/A",
+                                "Status": "⛔ BLOCKED: sodium molybdate form and strength basis are unresolved. Do not use any legacy assumed potency until the supplier specification and batch CoA are reconciled."
                             })
                             continue
                         if atomic_w is None:
@@ -1599,14 +1604,15 @@ if bulk_formula_file is not None:
             # corresponding upload cell is blank. Supplier COA remains controlling.
             "Vitamin A Palmitate Powder": ("Vitamin A Palmitate", "IU potency", "Vitamin A", {"IU Potency": 282000, "IU Potency Unit": "IU/g", "Potency Source": "Inventory declaration; verify current COA"}),
             "Beta-Carotene Powder": ("Beta-Carotene Powder", "Custom active fraction", "Beta-Carotene", {"Active Fraction (%)": 10}),
-            # A 50% powder is a mass-fraction calculation, not the generic 1 IU/mg
-            # pure-material reference. This assumes the 50% is active tocopheryl acetate.
+            # User-confirmed synthetic DL-alpha-tocopheryl acetate at 50% w/w in carrier.
+            # For mg α-TE targets, the calculation applies the 0.45 pure-acetate ATE factor
+            # and the 50% carrier fraction separately; batch CoA is still required.
             "Vitamine E Acetate powder": ("DL-alpha Tocopheryl Acetate", "Custom active fraction", "Vitamin E", {"Active Fraction (%)": 50}),
             "ascorbic acid coated": ("Ascorbic Acid", "Custom active fraction", "Vitamin C", {}),
             "Magnesium Oxide Granular": ("Magnesium Oxide", "Elemental mineral", "Magnesium", {}),
             "Copper Sulfate Pentahydrate (5H2O)": ("Copper Sulphate Pentahydrate", "Elemental mineral", "Copper", {}),
             "Manganese Sulfate Monohydtrate": ("Manganese Sulphate Monohydrate", "Elemental mineral", "Manganese", {}),
-            "Chromium trichloride": ("Chromium Trichloride Anhydrous", "Elemental mineral", "Chromium", {}),
+            "Chromium trichloride": ("Chromium trichloride 1% premix", "Custom active fraction", "Chromium", {"Active Fraction (%)": 0.3284, "COA Potency Basis": "Label claim × relative assay"}),
             "Sodium Selenite": ("Sodium Selenite Anhydrous", "Elemental mineral", "Selenium", {}),
             "Zinc Sulfate Heptahydrate": ("Zinc Sulphate Heptahydrate", "Elemental mineral", "Zinc", {}),
             "Lutein Powder (Marigold Extract)": ("Lutein Powder (Marigold Extract)", "Custom active fraction", "Lutein", {}),
@@ -1727,6 +1733,27 @@ with st.expander("📚 Raw-material master — Google Sheets database", expanded
     elif not GOOGLE_SHEETS_ENABLED:
         st.info("Connect Google Sheets to save edits permanently. The GitHub CSV remains the local reference copy.")
 
+# Portfolio database browser — source extraction is deliberately separated from approved formulas.
+with st.expander("📦 Product portfolio database — 42 products / source formula lines", expanded=False):
+    product_file = DATA_DIR / "portfolio_product_master.csv"
+    formula_file = DATA_DIR / "portfolio_formula_source_lines.csv"
+    if product_file.exists() and formula_file.exists():
+        product_cols = ["Product_Name", "Source_Rows", "Source_Columns", "First_Nonempty_Row", "Source_Note", "Product_Code", "Portfolio_Status", "Calculation_Approval"]
+        line_cols = ["Source_Line_ID", "Product / Source Sheet", "Source Row", "Description Cell", "Original Ingredient / Description", "Numeric Value Cell", "Source Numeric Value", "Column Heading Above Value", "Other Source Cells (preserved)", "Extraction Type", "Review Flag", "Review Note", "Database_Status", "Use_Restriction"]
+        products_df = load_csv(product_file, product_cols)
+        formula_lines_df = load_csv(formula_file, line_cols)
+        st.caption(f"Portfolio index: {len(products_df)} products. Preserved source lines: {len(formula_lines_df)}. These are source extracts, not validated manufacturing formula records.")
+        if not products_df.empty:
+            selected_product = st.selectbox("Select product source tab", products_df["Product_Name"].astype(str).tolist(), key="portfolio_source_product")
+            st.dataframe(products_df[products_df["Product_Name"].astype(str) == selected_product], use_container_width=True, hide_index=True)
+            product_lines = formula_lines_df[formula_lines_df["Product / Source Sheet"].astype(str) == selected_product] if not formula_lines_df.empty else pd.DataFrame()
+            st.markdown(f"**Source rows for {selected_product}**")
+            st.dataframe(product_lines, use_container_width=True, hide_index=True)
+        st.warning("Do not import these extracted numeric values directly into a live formula. Each source sheet must first be mapped to distinguish nutrient targets, raw-material weights, premix quantities and calculation outputs.")
+        st.download_button("📥 Download portfolio source lines (CSV)", formula_lines_df.to_csv(index=False).encode("utf-8-sig"), file_name="PharmaNutri_Portfolio_Formula_Source_Lines.csv", mime="text/csv")
+    else:
+        st.info("Portfolio source index has not been bundled. Redeploy the updated project files to load it.")
+
 with st.expander("How this calculator works", expanded=False):
     st.markdown(
         """
@@ -1734,9 +1761,9 @@ with st.expander("How this calculator works", expanded=False):
 
 **Ingredient library:** The ingredient dropdown is populated from your uploaded raw-material inventory. A declared strength is shown as a guide only; confirm the exact potency and assay from the supplier specification and batch CoA before calculation.
 
-**Direct-assay premix example:** For Sodium Molybdate Premix (0.5% Mo), select **Custom active fraction**, enter target name `Molybdenum`, material `Sodium Molybdate Premix (0.5% Mo)`, and active fraction `0.48`. Set assay to `100` because 0.48% is already the actual elemental Mo potency from the CoA. Do not enter 0.48% again as the assay. Pure sodium molybdate salts remain available under Elemental mineral and use their molecular formulas.
+**Sodium molybdate:** the current catalogue says molybdenum (50%), while the chemical form and strength basis remain unresolved in the active project instructions. The inventory entry is therefore on HOLD. Do not calculate elemental Mo until the supplier specification and batch CoA confirm hydrate form and whether the percentage is salt or elemental Mo.
 
-        **Direct-assay premix:** For Sodium Molybdate Premix (0.5% Mo), use Custom active fraction, enter target `Molybdenum`, material `Sodium Molybdate Premix (0.5% Mo)`, and active fraction `0.48`. Set assay to 100%, because 0.48% is already the actual elemental Mo potency from the CoA. Pure sodium molybdate salts remain separately selectable under Elemental mineral and use their molecular formulas.
+        **Sodium molybdate:** this inventory material is on HOLD because hydrate form and strength basis are unresolved. Pure sodium molybdate salts remain separately selectable under Elemental mineral as pure chemical forms, but the premix inventory line is blocked. Do not calculate elemental Mo until the supplier specification and batch CoA confirm whether the declared percentage is salt or elemental Mo.
 
         **Example:** You want 120 µg of elemental copper and select Copper Sulphate Pentahydrate.
         The calculator uses the molecular weight and the number of copper atoms in each formula
@@ -1818,7 +1845,20 @@ if chosen_library_material in raw_names:
     library_marker = str(selected_library_row.get("Declared_Active_or_Marker", ""))
     library_marker_strength = str(selected_library_row.get("Marker_Strength", ""))
     st.caption(f"Inventory declaration: {library_strength or 'Not stated'} | Active/marker: {library_marker or 'Not stated'} {library_marker_strength}".strip())
-    st.warning("Confirm the selected material identity, specification and batch CoA before using its declared strength.")
+    _form_text = str(selected_library_row.get("Chemical_Form", "")).strip()
+    _hydrate_text = str(selected_library_row.get("Hydration_Status", "")).strip()
+    _calc_status_text = str(selected_library_row.get("Calculation_Status", "")).strip()
+    _calc_rule_text = str(selected_library_row.get("Calculation_Rule", "")).strip()
+    if _form_text or _hydrate_text:
+        st.caption(f"Chemical form: {_form_text or 'Not specified'} | Hydration: {_hydrate_text or 'Not specified'}")
+    if _calc_status_text.startswith("HOLD"):
+        st.error(f"CALCULATION BLOCKED: {_calc_status_text}. { _calc_rule_text }")
+    else:
+        st.warning(f"{_calc_status_text or 'Specification/CoA review required'}. Confirm material identity, assay basis and current batch CoA before production use.")
+    if "chromium trichloride" in chosen_library_material.lower() and calc_mode != "Custom active fraction":
+        st.error("This is a 1% CrCl3 premix, not pure CrCl3. Use Custom active fraction with 0.3284% theoretical elemental Cr; do not use the pure-salt molecular-weight pathway.")
+    if "vitamine e acetate" in chosen_library_material.lower() or "vitamin e acetate" in chosen_library_material.lower():
+        st.info("User-confirmed material: synthetic DL-alpha-tocopheryl acetate, 50% w/w compound in carrier. For an mg α-TE target, the theoretical premix factor is 0.225 mg α-TE per mg premix (50% × 0.45). Batch CoA is still required.")
 
 form_col1, form_col2 = st.columns(2)
 with form_col1:
@@ -1849,9 +1889,24 @@ with form_col1:
         st.warning("No matching reference materials found. Check the reference CSV or use Custom active fraction.")
 with form_col2:
     if calc_mode == "Custom active fraction":
+        _suggested_fraction = 95.0
+        _material_lower = str(material_choice or "").lower()
+        if "chromium trichloride" in _material_lower:
+            _suggested_fraction = 0.3284
+        elif "vitamine e acetate" in _material_lower or "vitamin e acetate" in _material_lower:
+            _suggested_fraction = 50.0
+        elif "beta-carotene" in _material_lower:
+            _suggested_fraction = 10.0
+        elif "lutein powder" in _material_lower:
+            _suggested_fraction = 10.0
+        elif "zeaxanthin" in _material_lower:
+            _suggested_fraction = 5.17
+        elif "phytonadione" in _material_lower:
+            _suggested_fraction = 20.0
         active_fraction_input = st.number_input(
-            "Verified active constituent / potency (%)", min_value=0.0001, max_value=100.0,
-            value=95.0, step=0.1, key="target_calc_fraction"
+            "Declared active constituent / potency (%)", min_value=0.0001, max_value=100.0,
+            value=float(_suggested_fraction), step=0.1, key=f"target_calc_fraction_{re.sub(r'[^a-zA-Z0-9]+', '_', _material_lower)}",
+            help="Suggested values are catalogue/user declarations or theoretical premix content, not verified batch CoA potency. Confirm the basis before production use."
         )
     else:
         active_fraction_input = 100.0
@@ -1896,7 +1951,7 @@ if vitamin_e_material_selected:
         "Express your Vitamin E target as",
         ["Mass of selected Vitamin E form", "mg α-TE", "IU"],
         key="target_calc_vitamin_e_basis",
-        help="For an α-TE claim, enter the declared mg α-TE per tablet. The app converts this to the selected chemical form, then applies the raw-material active fraction and any explicitly selected relative assay. A 50% powder declaration must be confirmed as compound content or α-TE potency before use."
+        help="For an α-TE claim, enter the declared mg α-TE per tablet. The app converts this to the selected chemical form, then applies the raw-material active fraction and any explicitly selected relative assay. For this user-confirmed material, 50% is synthetic DL-alpha-tocopheryl acetate compound in carrier, not 50% α-TE; theoretical α-TE delivery is 0.225 mg per mg premix pending batch CoA."
     )
 with form_col3:
     target_amount_input = st.number_input(
@@ -1925,7 +1980,7 @@ with form_col5:
                     "Actual active content (% w/w) — final potency",
                     "Direct elemental assay (%) — final potency"
                 ],
-                help="Choose actual/final potency when the COA directly reports the measured active percentage (e.g. 0.48% elemental Mo). Choose label claim × relative assay only when the COA reports a percentage of the declared label strength."
+                help="Choose actual/final potency when the COA directly reports the measured active percentage. Choose label claim × relative assay only when the COA reports a percentage of the declared label strength."
             )
             if potency_basis_input != "Label claim × relative assay":
                 st.caption("The entered active fraction is treated as the final measured potency. The assay field is recorded but is not multiplied again.")
@@ -1961,7 +2016,9 @@ overage_input = st.number_input(
 )
 batch_units_input = float(production_units_input)
 
-add_disabled = not bool(selected_target) or not bool(material_choice)
+_selected_status = str(selected_library_row.get("Calculation_Status", "")).strip() if selected_library_row is not None else ""
+_selected_is_chromium_premix = bool(selected_library_row is not None and "chromium trichloride" in chosen_library_material.lower())
+add_disabled = (not bool(selected_target) or not bool(material_choice) or _selected_status.startswith("HOLD") or (_selected_is_chromium_premix and calc_mode != "Custom active fraction"))
 if st.button("➕ Add nutrient/raw material requirement", disabled=add_disabled, key="add_target_calc_row"):
     st.session_state.target_calc_rows.append({
         "mode": calc_mode,
@@ -2280,6 +2337,25 @@ if GOOGLE_SHEETS_ENABLED:
             st.rerun()
         except Exception as exc:
             st.error(f"Could not initialize Google Sheets templates: {exc}")
+    st.markdown("**Update existing reference records**")
+    st.caption("Merge matches records by their first-column key, updates non-empty source fields, adds new records, and preserves rows/columns not supplied by this project. Matching source-managed fields may be updated; review your Sheet before proceeding.")
+    confirm_merge = st.checkbox("I understand that matching source fields in the listed PharmaNutri tabs will be updated.", key="confirm_pharmanutri_reference_merge")
+    if st.button("🔄 Merge latest PharmaNutri data into Google Sheets", disabled=not confirm_merge, key="merge_pharmanutri_database"):
+        merge_tabs = {"NutrientLibrary", "RawMaterialLibrary", "MWReference", "IUReference", "ATEReference", "NRVDatabase", "BaseMWReference", "DetectionRules", "PortfolioProductMaster", "PortfolioFormulaSourceLines"}
+        merge_map = {}
+        for filename, tab in SHEET_TAB_BY_FILE.items():
+            if tab in merge_tabs:
+                source = DATA_DIR / filename
+                if source.exists():
+                    frame = pd.read_csv(source, encoding="utf-8-sig").fillna("")
+                    merge_map[tab] = frame.astype(str).to_dict(orient="records")
+        try:
+            result = google_sheets_request("merge", sheets=merge_map)
+            st.success("Database merge completed. Updated records: " + str(result.get("merged", {})) + " | New records: " + str(result.get("inserted", {})))
+            st.cache_data.clear()
+            st.rerun()
+        except Exception as exc:
+            st.error(f"Could not merge PharmaNutri database: {exc}")
 else:
     st.warning("Google Sheets is not configured. The application is currently using its bundled GitHub CSV reference files and local SQLite for the nutrient library.")
 

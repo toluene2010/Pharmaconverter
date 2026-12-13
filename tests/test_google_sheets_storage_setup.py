@@ -12,6 +12,11 @@ class GoogleSheetsStorageSetupTests(unittest.TestCase):
         self.assertIn('Initialize empty Google Sheets tabs from GitHub templates', app)
         self.assertIn('RawMaterialLibrary', app)
         self.assertIn('google_sheets_request("replace", sheet="NutrientLibrary", records=records)', app)
+        self.assertIn('google_sheets_request("merge", sheets=merge_map)', app)
+        self.assertIn('PortfolioFormulaSourceLines', app)
+        bridge = (ROOT / 'GoogleSheetsBridge.gs').read_text(encoding='utf-8')
+        self.assertIn("if (action === 'merge')", bridge)
+        self.assertIn('PortfolioProductMaster', bridge)
 
     def test_apps_script_and_setup_guide_exist(self):
         self.assertTrue((ROOT / 'GoogleSheetsBridge.gs').exists())
