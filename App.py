@@ -166,8 +166,6 @@ SHEET_TAB_BY_FILE = {
     "detection_rules.csv": "DetectionRules",
     "raw_material_library.csv": "RawMaterialLibrary",
     "nutrient_library.csv": "NutrientLibrary",
-    "portfolio_product_master.csv": "PortfolioProductMaster",
-    "portfolio_formula_source_lines.csv": "PortfolioFormulaSourceLines",
     "unit_conversion_reference.csv": "UnitConversionReference",
     "vitamin_conversion_reference.csv": "VitaminConversionReference",
     "mineral_salt_conversion_reference.csv": "MineralSaltConversionReference",
@@ -1543,171 +1541,8 @@ production_units_input = st.number_input(
 )
 st.info(f"Production quantity: **{int(production_units_input):,} units**. Enter each nutrient target as the amount required per ONE tablet/capsule/serving.")
 
-# Bulk product formula import: one row per ingredient; no repeated batch-size column.
-st.markdown("### 📥 Upload a complete product formula")
-st.caption("Instead of adding ingredients one at a time, download the Excel template, enter all ingredients for one product, upload it, review/edit the rows, then import the complete formula.")
-bulk_template_columns = [
-    "Product Name", "Dosage Form", "Raw Material",
-    "Calculation Reference / Chemical Form", "Calculation Method", "Target Nutrient", "Target per Unit", "Target Unit",
-    "Assay (%)", "Overage (%)", "Active Fraction (%)", "IU Potency",
-    "IU Potency Unit", "Potency Source", "Target Units per Molecule", "COA Potency Basis"
-]
-bulk_template = pd.DataFrame([
-    ["Example Multivitamin", "Tablet", "ascorbic acid coated", "Ascorbic Acid", "Custom active fraction", "Vitamin C", 100, "mg", 100, 0, 100, "", "IU/g", "Batch COA", 1, "Actual active content (% w/w) — final potency"],
-    ["Example Multivitamin", "Tablet", "Magnesium Oxide Granular", "Magnesium Oxide", "Elemental mineral", "Mg", 100, "mg", 100, 0, "", "", "IU/g", "Reference database", 1, "Chemical stoichiometry × assay"],
-    ["Example Multivitamin", "Tablet", "Cholecalciferol", "Cholecalciferol", "IU potency", "Vitamin D3", 400, "IU", 100, 0, "", 40000, "IU/mg", "Batch COA", 1, "Measured IU potency — final potency"],
-], columns=bulk_template_columns)
-bulk_tpl_io = io.BytesIO()
-with pd.ExcelWriter(bulk_tpl_io, engine="openpyxl") as _writer:
-    bulk_template.to_excel(_writer, index=False, sheet_name="Product Formula")
-st.download_button(
-    "📥 Download product formula upload template",
-    data=bulk_tpl_io.getvalue(), file_name="PharmaNutri_Product_Formula_Template.xlsx",
-    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    key="download_product_formula_template"
-)
-bulk_formula_file = st.file_uploader(
-    "Upload product formula (Excel or CSV)", type=["xlsx", "csv"], key="product_formula_bulk_upload",
-    help="One row per ingredient. Use exact raw-material names from your uploaded inventory. PharmaNutri will automatically suggest matching IU or molecular-weight references where a known match exists."
-)
-if bulk_formula_file is not None:
-    try:
-        _bulk_df = pd.read_csv(bulk_formula_file) if bulk_formula_file.name.lower().endswith(".csv") else pd.read_excel(bulk_formula_file)
-        _bulk_df.columns = [str(c).strip() for c in _bulk_df.columns]
-        # Backward compatibility: ignore the old repeated per-ingredient batch-size column.
-        # The single product-level input above is always authoritative.
-        if "Number of Units" in _bulk_df.columns:
-            _bulk_df = _bulk_df.drop(columns=["Number of Units"])
-        for _col, _default in {
-            "Product Name": "", "Dosage Form": "Tablet",
-            "Raw Material": "", "Calculation Reference / Chemical Form": "", "Calculation Method": "Custom active fraction",
-            "Target Nutrient": "", "Target per Unit": 0, "Target Unit": "mg",
-            "Assay (%)": 100, "Overage (%)": 0, "Active Fraction (%)": 100,
-            "IU Potency": None, "IU Potency Unit": "IU/mg",
-            "Potency Source": "Batch COA", "Target Units per Molecule": 1,
-            "COA Potency Basis": "Label claim × relative assay"
-        }.items():
-            if _col not in _bulk_df.columns:
-                _bulk_df[_col] = _default
-        # Automatically resolve reference names from the uploaded raw-material name.
-        # Exact inventory names remain the source of truth; chemical references are
-        # selected from the application's own IU/MW reference tables.
-        _auto_reference_map = {
-            # Legacy map signatures retained for compatibility with existing regression checks:
-            # "Vitamin A Palmitate Powder": ("Vitamin A Palmitate", "IU potency", "Vitamin A")
-            # "Beta-Carotene Powder": ("Beta Carotene", "IU potency", "Beta Carotene")
-            # "Copper Sulfate Pentahydrate (5H2O)": ("Copper Sulphate Pentahydrate", "Elemental mineral", "Copper")
-            # "Manganese Sulfate Monohydtrate": ("Manganese Sulphate Monohydrate", "Elemental mineral", "Manganese")
-            # "Chromium trichloride": ("Chromium Trichloride Anhydrous", "Elemental mineral", "Chromium")
-            # "Sodium Selenite": ("Sodium Selenite Anhydrous", "Elemental mineral", "Selenium")
-            # Fourth item is a safe inventory-specific default, only used when the
-            # corresponding upload cell is blank. Supplier COA remains controlling.
-            "Vitamin A Palmitate Powder": ("Vitamin A Palmitate", "IU potency", "Vitamin A", {"IU Potency": 282000, "IU Potency Unit": "IU/g", "Potency Source": "Inventory declaration; verify current COA"}),
-            "Beta-Carotene Powder": ("Beta-Carotene Powder", "Custom active fraction", "Beta-Carotene", {"Active Fraction (%)": 10}),
-            # User-confirmed synthetic DL-alpha-tocopheryl acetate at 50% w/w in carrier.
-            # For mg α-TE targets, the calculation applies the 0.45 pure-acetate ATE factor
-            # and the 50% carrier fraction separately; batch CoA is still required.
-            "Vitamine E Acetate powder": ("DL-alpha Tocopheryl Acetate", "Custom active fraction", "Vitamin E", {"Active Fraction (%)": 50}),
-            "ascorbic acid coated": ("Ascorbic Acid", "Custom active fraction", "Vitamin C", {}),
-            "Magnesium Oxide Granular": ("Magnesium Oxide", "Elemental mineral", "Magnesium", {}),
-            "Copper Sulfate Pentahydrate (5H2O)": ("Copper Sulphate Pentahydrate", "Elemental mineral", "Copper", {}),
-            "Manganese Sulfate Monohydtrate": ("Manganese Sulphate Monohydrate", "Elemental mineral", "Manganese", {}),
-            "Chromium trichloride": ("Chromium trichloride 1% premix", "Custom active fraction", "Chromium", {"Active Fraction (%)": 0.3284, "COA Potency Basis": "Label claim × relative assay"}),
-            "Sodium Selenite": ("Sodium Selenite Anhydrous", "Elemental mineral", "Selenium", {}),
-            "Zinc Sulfate Heptahydrate": ("Zinc Sulphate Heptahydrate", "Elemental mineral", "Zinc", {}),
-            "Lutein Powder (Marigold Extract)": ("Lutein Powder (Marigold Extract)", "Custom active fraction", "Lutein", {}),
-            "Zeaxanthin Powder": ("Zeaxanthin Powder", "Custom active fraction", "Zeaxanthin", {}),
-        }
-        _auto_match_notes = []
-        for _row_i, _row in _bulk_df.iterrows():
-            _raw_name = str(_row.get("Raw Material", "")).strip()
-            if _raw_name in _auto_reference_map:
-                _ref_name, _suggested_mode, _suggested_target, _defaults = _auto_reference_map[_raw_name]
-                _bulk_df.at[_row_i, "Calculation Reference / Chemical Form"] = _ref_name
-                _bulk_df.at[_row_i, "Calculation Method"] = _suggested_mode
-                if not str(_row.get("Target Nutrient", "")).strip():
-                    _bulk_df.at[_row_i, "Target Nutrient"] = _suggested_target
-                for _default_col, _default_value in _defaults.items():
-                    _current_value = _row.get(_default_col)
-                    if pd.isna(_current_value) or str(_current_value).strip() == "":
-                        _bulk_df.at[_row_i, _default_col] = _default_value
-                _auto_match_notes.append(f"{_raw_name} → {_ref_name}")
-        if _auto_match_notes:
-            with st.expander("🔗 Automatic database matches", expanded=True):
-                st.success("PharmaNutri matched these raw materials to its reference databases:")
-                for _match_note in _auto_match_notes:
-                    st.write("• " + _match_note)
-                st.warning("Chromium trichloride and sodium selenite have no hydrate specified in the inventory name. The listed anhydrous references are provisional matches; confirm the supplier COA/specification before approving calculations.")
-        _bulk_df = _bulk_df[bulk_template_columns]
-        st.caption("Review and correct any values below before importing. Raw-material names are checked against your inventory; calculation references and methods are suggested automatically from the reference databases.")
-        _edited_bulk_df = st.data_editor(_bulk_df, use_container_width=True, num_rows="dynamic", key="product_formula_bulk_editor")
-        if st.button("➕ Import all formula ingredients", type="primary", key="import_product_formula_bulk"):
-            _new_rows = []
-            _bulk_errors = []
-            _raw_inventory_names = set(load_raw_material_library()["Material_Name"].dropna().astype(str).str.strip())
-            _mw_names = set(load_mw_reference()["Material_Name"].dropna().astype(str).str.strip())
-            _base_names = set(load_base_mw_reference()["Base_Name"].dropna().astype(str).str.strip())
-            for _idx, _r in _edited_bulk_df.iterrows():
-                _inventory_material = str(_r.get("Raw Material", "")).strip()
-                _reference_material = str(_r.get("Calculation Reference / Chemical Form", "")).strip()
-                _material = _reference_material or _inventory_material
-                _target = str(_r.get("Target Nutrient", "")).strip()
-                _mode = str(_r.get("Calculation Method", "Custom active fraction")).strip()
-                if not _inventory_material or not _target:
-                    _bulk_errors.append(f"Row {_idx + 2}: Raw Material and Target Nutrient are required.")
-                    continue
-                if _inventory_material not in _raw_inventory_names:
-                    _bulk_errors.append(f"Row {_idx + 2}: '{_inventory_material}' is not an exact name in the uploaded raw-material inventory.")
-                    continue
-                if _mode in ["Elemental mineral", "Salt/base equivalent"] and _material not in _mw_names:
-                    _bulk_errors.append(f"Row {_idx + 2}: enter an exact Calculation Reference / Chemical Form from mw_reference.csv for '{_inventory_material}'.")
-                    continue
-                if _mode == "IU potency" and _material not in set(load_iu_reference()["Material_Name"].dropna().astype(str)):
-                    _bulk_errors.append(f"Row {_idx + 2}: enter an exact vitamin reference name from iu_reference.csv in Calculation Reference / Chemical Form.")
-                    continue
-                if _mode == "Custom active fraction":
-                    _material = _inventory_material
-                if _mode not in ["Elemental mineral", "Salt/base equivalent", "IU potency", "Custom active fraction"]:
-                    _bulk_errors.append(f"Row {_idx + 2}: unsupported Calculation Method '{_mode}'.")
-                    continue
-                try:
-                    _potency = _r.get("IU Potency")
-                    _potency = None if pd.isna(_potency) or str(_potency).strip() == "" else float(_potency)
-                    _assay_value = _r.get("Assay (%)")
-                    _assay_blank = pd.isna(_assay_value) or str(_assay_value).strip() == ""
-                    # A blank assay is treated as theoretical 100% for calculation only,
-                    # and explicitly disclosed in the result basis. Never treat this as a COA.
-                    _assay_value = 100.0 if _assay_blank else float(_assay_value)
-                    _new_rows.append({
-                        "mode": _mode, "target": _target, "material": _material,
-                        "display_material": _inventory_material,
-                        "product_name": str(_r.get("Product Name", "")).strip(),
-                        "target_amount": float(_r["Target per Unit"]), "unit": str(_r["Target Unit"]).strip(),
-                        "assay": _assay_value, "assay_assumed_blank": _assay_blank,
-                        "overage": float(_r["Overage (%)"]),
-                        "batch_units": float(production_units_input),
-                        "dosage_unit": str(_r["Dosage Form"]).strip().lower() or "unit",
-                        "stoich": float(_r["Target Units per Molecule"]),
-                        "active_fraction": float(_r["Active Fraction (%)"]),
-                        "potency_basis": str(_r.get("COA Potency Basis", "Label claim × relative assay")),
-                        "iu_potency": _potency,
-                        "iu_potency_unit": str(_r["IU Potency Unit"]).strip(),
-                        "iu_potency_source": str(_r["Potency Source"]).strip()
-                    })
-                except Exception as _exc:
-                    _bulk_errors.append(f"Row {_idx + 2}: invalid numeric value - {_exc}")
-            if _bulk_errors:
-                for _err in _bulk_errors:
-                    st.error(_err)
-            elif not _new_rows:
-                st.warning("No ingredient rows to import.")
-            else:
-                st.session_state.target_calc_rows.extend(_new_rows)
-                st.session_state.target_calc_results = []
-                st.success(f"Imported {len(_new_rows)} ingredient rows for {str(_edited_bulk_df.iloc[0].get('Product Name', 'your product'))}.")
-                st.rerun()
-    except Exception as _bulk_exc:
-        st.error(f"Could not read product formula file: {_bulk_exc}")
+# Legacy bulk product-formula import intentionally disabled.
+st.info("Product-formula Excel/CSV importing is disabled. Build every formulation manually from the Raw Material Library using the raw-material-first builder below.")
 
 st.markdown("---")
 st.markdown("## 🧪 Formulate a tablet, capsule or serving")
@@ -1733,26 +1568,79 @@ with st.expander("📚 Raw-material master — Google Sheets database", expanded
     elif not GOOGLE_SHEETS_ENABLED:
         st.info("Connect Google Sheets to save edits permanently. The GitHub CSV remains the local reference copy.")
 
-# Portfolio database browser — source extraction is deliberately separated from approved formulas.
-with st.expander("📦 Product portfolio database — 42 products / source formula lines", expanded=False):
-    product_file = DATA_DIR / "portfolio_product_master.csv"
-    formula_file = DATA_DIR / "portfolio_formula_source_lines.csv"
-    if product_file.exists() and formula_file.exists():
-        product_cols = ["Product_Name", "Source_Rows", "Source_Columns", "First_Nonempty_Row", "Source_Note", "Product_Code", "Portfolio_Status", "Calculation_Approval"]
-        line_cols = ["Source_Line_ID", "Product / Source Sheet", "Source Row", "Description Cell", "Original Ingredient / Description", "Numeric Value Cell", "Source Numeric Value", "Column Heading Above Value", "Other Source Cells (preserved)", "Extraction Type", "Review Flag", "Review Note", "Database_Status", "Use_Restriction"]
-        products_df = load_csv(product_file, product_cols)
-        formula_lines_df = load_csv(formula_file, line_cols)
-        st.caption(f"Portfolio index: {len(products_df)} products. Preserved source lines: {len(formula_lines_df)}. These are source extracts, not validated manufacturing formula records.")
-        if not products_df.empty:
-            selected_product = st.selectbox("Select product source tab", products_df["Product_Name"].astype(str).tolist(), key="portfolio_source_product")
-            st.dataframe(products_df[products_df["Product_Name"].astype(str) == selected_product], use_container_width=True, hide_index=True)
-            product_lines = formula_lines_df[formula_lines_df["Product / Source Sheet"].astype(str) == selected_product] if not formula_lines_df.empty else pd.DataFrame()
-            st.markdown(f"**Source rows for {selected_product}**")
-            st.dataframe(product_lines, use_container_width=True, hide_index=True)
-        st.warning("Do not import these extracted numeric values directly into a live formula. Each source sheet must first be mapped to distinguish nutrient targets, raw-material weights, premix quantities and calculation outputs.")
-        st.download_button("📥 Download portfolio source lines (CSV)", formula_lines_df.to_csv(index=False).encode("utf-8-sig"), file_name="PharmaNutri_Portfolio_Formula_Source_Lines.csv", mime="text/csv")
+# Raw-material-first formulation builder. Product-formula imports are intentionally excluded.
+st.markdown("## 🧾 Build a formulation from raw materials")
+st.caption("Create your own formula. Select each ingredient from the raw-material library and enter the quantity you want to use. No product formulas are imported from the legacy Excel workbook.")
+if "raw_material_formula_lines" not in st.session_state:
+    st.session_state.raw_material_formula_lines = []
+if "raw_material_formula_product" not in st.session_state:
+    st.session_state.raw_material_formula_product = ""
+
+with st.container(border=True):
+    product_col, dosage_col, batch_col = st.columns([2, 1, 1])
+    with product_col:
+        raw_formula_product = st.text_input("Product / formulation name", key="raw_material_formula_product", placeholder="e.g. EYE CARE TABLET")
+    with dosage_col:
+        raw_formula_dosage = st.selectbox("Dosage form", ["Tablet", "Capsule", "Sachet", "Powder", "Liquid", "Other"], key="raw_material_formula_dosage")
+    with batch_col:
+        raw_formula_batch = st.number_input("Number of units", min_value=1, value=1000, step=100, key="raw_material_formula_batch")
+
+    raw_library_for_builder = load_raw_material_library()
+    builder_materials = raw_library_for_builder["Material_Name"].dropna().astype(str).str.strip().tolist() if not raw_library_for_builder.empty else []
+    if not builder_materials:
+        st.error("The raw-material library is empty. Load the raw-material catalogue before building a formula.")
     else:
-        st.info("Portfolio source index has not been bundled. Redeploy the updated project files to load it.")
+        pick_col, qty_col, unit_col = st.columns([3, 1.5, 1])
+        with pick_col:
+            builder_material = st.selectbox("Select raw material", builder_materials, key="raw_builder_material")
+        with qty_col:
+            builder_qty = st.number_input("Quantity per unit", min_value=0.0, value=0.0, format="%.8f", key="raw_builder_qty")
+        with unit_col:
+            builder_unit = st.selectbox("Quantity unit", ["mg", "g", "µg", "kg"], key="raw_builder_unit")
+
+        builder_row = raw_library_for_builder[raw_library_for_builder["Material_Name"].astype(str).str.strip() == builder_material].iloc[0]
+        builder_status = str(builder_row.get("Calculation_Status", "")).strip()
+        builder_chem = str(builder_row.get("Chemical_Form", "")).strip()
+        builder_strength = str(builder_row.get("Declared_Strength", "")).strip()
+        st.caption(f"Catalogue declaration: {builder_strength or 'Not stated'} | Chemical form: {builder_chem or 'Not specified'} | Status: {builder_status or 'CoA/specification review required'}")
+        if builder_status.upper().startswith("HOLD"):
+            st.error("This raw material is on HOLD in the library. It cannot be added to a calculation-ready formula until its identity and strength basis are resolved.")
+        else:
+            st.warning("Confirm the material identity, chemical form and batch CoA. Catalogue strength is not automatically treated as verified batch potency.")
+        if st.button("➕ Add raw material to my formulation", type="primary", disabled=(builder_qty <= 0 or builder_status.upper().startswith("HOLD")), key="raw_builder_add"):
+            st.session_state.raw_material_formula_lines.append({
+                "Product": raw_formula_product.strip(), "Dosage form": raw_formula_dosage,
+                "Raw material": builder_material, "Chemical form": builder_chem,
+                "Quantity per unit": float(builder_qty), "Unit": builder_unit,
+                "Batch units": int(raw_formula_batch), "Catalogue status": builder_status or "CoA review required"
+            })
+            st.rerun()
+
+if st.session_state.raw_material_formula_lines:
+    st.markdown("### Formulation composition")
+    formula_df = pd.DataFrame(st.session_state.raw_material_formula_lines)
+    # Keep the entered quantities intact and calculate batch totals in the same unit.
+    formula_df["Total batch quantity"] = formula_df["Quantity per unit"] * formula_df["Batch units"]
+    formula_df["Total unit"] = formula_df["Unit"]
+    st.dataframe(formula_df, use_container_width=True, hide_index=True)
+    st.caption("Batch totals are calculated in the same unit entered for each ingredient. No nutrient potency or NRV claim is inferred in this raw-material-first entry stage.")
+    edit_col, clear_col, export_col = st.columns(3)
+    with edit_col:
+        if st.button("🗑️ Remove last ingredient", key="raw_builder_remove"):
+            st.session_state.raw_material_formula_lines.pop()
+            st.rerun()
+    with clear_col:
+        if st.button("Clear this formulation", key="raw_builder_clear"):
+            st.session_state.raw_material_formula_lines = []
+            st.rerun()
+    with export_col:
+        output = io.BytesIO()
+        with pd.ExcelWriter(output, engine="openpyxl") as writer:
+            formula_df.to_excel(writer, index=False, sheet_name="Raw Material Formula")
+        st.download_button("📥 Download formulation Excel", data=output.getvalue(), file_name=f"{re.sub(r'[^A-Za-z0-9_-]+', '_', raw_formula_product or 'PharmaNutri_Formulation')}.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="raw_builder_download")
+else:
+    st.info("No ingredients added yet. Start by selecting a raw material above.")
+
 
 with st.expander("How this calculator works", expanded=False):
     st.markdown(
@@ -2341,7 +2229,7 @@ if GOOGLE_SHEETS_ENABLED:
     st.caption("Merge matches records by their first-column key, updates non-empty source fields, adds new records, and preserves rows/columns not supplied by this project. Matching source-managed fields may be updated; review your Sheet before proceeding.")
     confirm_merge = st.checkbox("I understand that matching source fields in the listed PharmaNutri tabs will be updated.", key="confirm_pharmanutri_reference_merge")
     if st.button("🔄 Merge latest PharmaNutri data into Google Sheets", disabled=not confirm_merge, key="merge_pharmanutri_database"):
-        merge_tabs = {"NutrientLibrary", "RawMaterialLibrary", "MWReference", "IUReference", "ATEReference", "NRVDatabase", "BaseMWReference", "DetectionRules", "PortfolioProductMaster", "PortfolioFormulaSourceLines"}
+        merge_tabs = {"NutrientLibrary", "RawMaterialLibrary", "MWReference", "IUReference", "ATEReference", "NRVDatabase", "BaseMWReference", "DetectionRules"}
         merge_map = {}
         for filename, tab in SHEET_TAB_BY_FILE.items():
             if tab in merge_tabs:

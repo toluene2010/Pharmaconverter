@@ -12,3 +12,7 @@ Streamlit supplement formulation and batch calculation application with Google S
 
 ## Important data status
 The 42 product names and 1,284 source formula lines are imported for review only. The extracted numeric values have not been normalized or approved as manufacturing formulas. Sodium molybdate remains on HOLD. User-confirmed material forms and potency bases are recorded with CoA requirements. Do not treat catalogue strengths as verified batch assay.
+
+
+## Formulation entry policy
+Product formula extraction/import from the legacy portfolio workbook is disabled. Create formulations manually by selecting raw materials from the Raw Material Library and entering quantities per unit. The raw-material catalogue and calculation references remain separate from user-created product formulas.

@@ -47,7 +47,7 @@ function doPost(e) {
 
     if (action === 'merge') {
       if (!body.sheets || typeof body.sheets !== 'object' || Array.isArray(body.sheets)) throw new Error('Sheets object is required.');
-      const mergeAllowed = ['NutrientLibrary','RawMaterialLibrary','MWReference','IUReference','ATEReference','NRVDatabase','BaseMWReference','DetectionRules','PortfolioProductMaster','PortfolioFormulaSourceLines'];
+      const mergeAllowed = ['NutrientLibrary','RawMaterialLibrary','MWReference','IUReference','ATEReference','NRVDatabase','BaseMWReference','DetectionRules'];
       lock.waitLock(20000);
       const merged = {}, inserted = {};
       Object.keys(body.sheets).forEach(tabName => {
