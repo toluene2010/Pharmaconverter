@@ -1,0 +1,34 @@
+Nutrient name,Category,Alternative names / synonyms,Preferred label unit,NRV lookup name,NRV available in current EU reference
+Vitamin A,Vitamin,Retinol; Retinyl palmitate; Retinyl acetate,µg RE,Vitamin A,Yes
+Vitamin D,Vitamin,Cholecalciferol; Vitamin D2; Vitamin D3,µg,Vitamin D,Yes
+Vitamin E,Vitamin,Tocopherol; Tocopheryl acetate; α-TE,mg α-TE,Vitamin E,Yes
+Vitamin K,Vitamin,Phylloquinone; Menaquinone,µg,Vitamin K,Yes
+Vitamin C,Vitamin,Ascorbic acid; Ascorbate,mg,Vitamin C,Yes
+Vitamin B1,Vitamin,Thiamine,mg,Thiamine,Yes
+Vitamin B2,Vitamin,Riboflavin,mg,Riboflavin,Yes
+Vitamin B3,Vitamin,Niacin; Nicotinamide; NE,mg NE,Niacin,Yes
+Vitamin B5,Vitamin,Pantothenic acid,mg,Pantothenic Acid,Yes
+Vitamin B6,Vitamin,Pyridoxine; Pyridoxal; Pyridoxamine,mg,Vitamin B6,Yes
+Vitamin B7,Vitamin,Biotin,µg,Biotin,Yes
+Vitamin B9,Vitamin,Folate; Folic acid; 5-MTHF,µg,Folate,Yes
+Vitamin B12,Vitamin,Cobalamin; Methylcobalamin; Cyanocobalamin,µg,Vitamin B12,Yes
+Calcium,Mineral,Elemental calcium,mg,Calcium,Yes
+Magnesium,Mineral,Elemental magnesium,mg,Magnesium,Yes
+Iron,Mineral,Elemental iron,mg,Iron,Yes
+Zinc,Mineral,Elemental zinc,mg,Zinc,Yes
+Copper,Mineral,Elemental copper,mg,Copper,Yes
+Manganese,Mineral,Elemental manganese,mg,Manganese,Yes
+Selenium,Mineral,Elemental selenium,µg,Selenium,Yes
+Chromium,Mineral,Elemental chromium,µg,Chromium,Yes
+Iodine,Mineral,Elemental iodine,µg,Iodine,Yes
+Molybdenum,Mineral,Elemental molybdenum,µg,Molybdenum,Yes
+Beta-carotene,Carotenoid,β-carotene,mg,,No
+Lutein,Botanical / carotenoid,Lutein esters; Marigold extract,mg,,No
+Zeaxanthin,Carotenoid,Zeaxanthin esters,mg,,No
+Bilberry extract,Botanical, Vaccinium myrtillus,mg,,No
+Citrus bioflavonoids,Botanical,Bioflavonoids,mg,,No
+Lycopene,Carotenoid,Lycopene extract,mg,,No
+Coenzyme Q10,Other,Ubiquinone; Ubiquinol,mg,,No
+L-carnitine,Other,Carnitine,mg,,No
+Omega-3 fatty acids,Fatty acid,EPA; DHA,mg,,No
+Probiotics,Probiotic,CFU; Colony forming units,CFU,,No
